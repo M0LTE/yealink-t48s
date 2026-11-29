@@ -43,6 +43,8 @@ check '[ -n "$peak" ] && [ "$peak" -gt 7000 ] && [ "$peak" -lt 9500 ]' "the app 
 check 'grep -q "mic: listening: .* live" sim.log' "the app was told the microphone is live"
 check '[ "$rings" = 1 ]' "without the permission no ring reaches the audio service"
 check 'grep -q "mic: no microphone from this shell" sim.log' "and the app is told it has no microphone"
+check 'grep -q "sneaky: 0 tries got anywhere" sim.log && ! grep -q "sneaky: .*GOT IT" sim.log' "an app without the permission that tries anyway finds no ring and opens nothing"
+check '[ "$(grep -c "app sneaky asked for the microphone without the audio-in permission: ignored" sim.log)" = 1 ]' "its MIC by hand is ignored, and logged once for three tries"
 check 'grep -q "mic: listening: .* live" sim-t46s.log' "on a T46S too, at the screen's own size"
 check 'grep -q "app microphone closed" "$RUN/audiod.log"' "the audio service let the ring go when the app quit"
 [ $fails = 0 ]

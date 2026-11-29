@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The microphone for apps, with the audio service running on its file backend
 # (mic-test.sh starts it and checks the app's figures in the log afterwards).
-run mkdir -p simdata/installed && cp -r extra/mic extra/nomic simdata/installed/
+run mkdir -p simdata/installed && cp -r extra/mic extra/nomic extra/sneaky simdata/installed/
 waitstate audio up 3000
 key ok
 expect launcher
@@ -54,3 +54,16 @@ expectstate audio.mic 0
 shot shots/mic-nomic.png
 key x
 waitscreen launcher 2000
+# one without the permission that tries anyway: MIC by hand, t48_mic_open(); still no ring, the microphone stays off
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid sneaky
+wait 1000
+expectstate audio.mic 0
+expectstate audio.mic.live 0
+shot shots/mic-sneaky.png
+key x
+waitscreen launcher 2000
+expectstate audio.mic 0
