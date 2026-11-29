@@ -122,6 +122,14 @@ enum t48ac_type {
 				 * when the descriptor of a new app's
 				 * microphone ring comes with this message
 				 * (SCM_RIGHTS), as for APP */
+	T48AC_APPROUTE = 11,	/* u8 t48ac_route: where the app in front is
+				 * heard and hears from while no call is up.
+				 * NONE or SPEAKER: the loudspeaker and the
+				 * base microphone, as before; HANDSET or
+				 * HEADSET: that route. For an app that has
+				 * taken over the phone keys (override-phone);
+				 * the shell sets NONE again when it leaves
+				 * the front. */
 
 	/* service to shell */
 	T48AC_STATE  = 0x81,	/* struct t48ac_state; sent in answer to HELLO
@@ -158,6 +166,8 @@ struct t48ac_state {
 	unsigned char mic;		/* t48ac_mic, as last told */
 	unsigned char mic_live;		/* 1 while an app is being sent the
 					 * microphone (not held, not settling) */
+	unsigned char approute;		/* t48ac_route, as APPROUTE last set it:
+					 * NONE, HANDSET or HEADSET */
 };
 
 #define T48AC_HW_CAPTURE  1

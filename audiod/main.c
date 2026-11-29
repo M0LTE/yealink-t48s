@@ -73,6 +73,7 @@ static int16_t *custom;		/* the custom ringtone's samples (malloc) */
 static int app_told, app_owner = -1, app_heard;
 static struct appmic appmic;	/* an app's microphone */
 static int mic_told, mic_owner = -1, mic_live;
+static int approute_owner = -1;	/* the connection that set APPROUTE */
 
 /* --record: a test aid for measuring and tuning on the phone. While a call
  * stream is open, each tick's three frames go to a 3-channel WAV file:
@@ -254,6 +255,7 @@ static void fill_state(struct t48ac_state *s)
 	s->ringtone = (unsigned char)engine_ringtone(&eng);
 	s->mic = (unsigned char)mic_told;
 	s->mic_live = (unsigned char)mic_live;
+	s->approute = (unsigned char)eng.approute;
 }
 
 /* A custom ringtone from a file the shell opened: raw 16 kHz mono s16le, up
@@ -321,6 +323,10 @@ static void ctl_drop(int i)
 		app_drop("the shell went away");
 	if (mic_owner == i)
 		mic_drop("the shell went away");
+	if (approute_owner == i) {
+		engine_set_approute(&eng, T48AC_ROUTE_NONE);
+		approute_owner = -1;
+	}
 	if (ctl[i].passed >= 0)
 		close(ctl[i].passed);
 	ctl[i].passed = -1;
@@ -350,10 +356,10 @@ static void ctl_read(int i)
 		static const unsigned char need[] = {
 			[T48AC_HELLO] = 2, [T48AC_ROUTE] = 1, [T48AC_VOLUME] = 2, [T48AC_MUTE] = 1,
 			[T48AC_TONE] = 1, [T48AC_RING] = 1, [T48AC_KEY] = 1, [T48AC_GET] = 0,
-			[T48AC_APP] = 1, [T48AC_MIC] = 1,
+			[T48AC_APP] = 1, [T48AC_MIC] = 1, [T48AC_APPROUTE] = 1,
 		};
 
-		if (type < T48AC_HELLO || type > T48AC_MIC)
+		if (type < T48AC_HELLO || type > T48AC_APPROUTE)
 			continue;	/* unknown: skipped, as the protocol says */
 		if (len < need[type]) {
 			ctl_error(i, type, T48AC_ERR_LENGTH);
@@ -489,6 +495,16 @@ static void ctl_read(int i)
 			engine_set_appmic(&eng, appmic_active(&appmic));
 			if (!appmic_active(&appmic))
 				mic_live = 0;
+			break;
+		case T48AC_APPROUTE:
+			if (p[0] >= T48AC_ROUTE_COUNT) {
+				ctl_error(i, type, T48AC_ERR_VALUE);
+				break;
+			}
+			if ((p[0] == T48AC_ROUTE_HANDSET || p[0] == T48AC_ROUTE_HEADSET ? p[0] : 0) != eng.approute)
+				say("app route %s", p[0] == T48AC_ROUTE_HANDSET || p[0] == T48AC_ROUTE_HEADSET ? routes[p[0]].name : "speaker");
+			engine_set_approute(&eng, p[0]);
+			approute_owner = i;
 			break;
 		}
 	}

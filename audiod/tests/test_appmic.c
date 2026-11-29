@@ -164,8 +164,38 @@ int main(void)
 		/* on hook the call gets nothing, microphone on for the app or not */
 		engine_tick(&e, mic, 0, mo, so);
 		CHECK(rms(mo, FRAME) == 0);
-		/* off */
+		/* an app that has the phone keys picks its own route (APPROUTE):
+		 * the handset's row, and the microphone settles again */
+		engine_set_approute(&e, T48AC_ROUTE_HANDSET);
+		CHECK(e.approute == T48AC_ROUTE_HANDSET && engine_hw_row(&e) == T48AC_ROUTE_HANDSET);
+		for (k = 0, ok = 0; k < 25; k++)
+			ok += engine_appmic_frame(&e, mic, out);
+		CHECK(ok == 0 && engine_appmic_frame(&e, mic, out));
+		/* it is not a call: the call gets nothing, and the app is not held */
+		engine_tick(&e, mic, 0, mo, so);
+		CHECK(rms(mo, FRAME) == 0 && !engine_appmic_held(&e) && !engine_app_held(&e));
+		/* the ringer is never put in an earpiece: ringing, the loudspeaker's row, and the app held */
+		engine_set_ring(&e, 1);
+		CHECK(engine_hw_row(&e) == ROUTE_APPMIC && engine_appmic_held(&e));
+		engine_set_ring(&e, 0);
+		CHECK(engine_hw_row(&e) == T48AC_ROUTE_HANDSET);
+		/* a call's route comes first */
+		engine_set_route(&e, T48AC_ROUTE_SPEAKER);
+		CHECK(engine_hw_row(&e) == T48AC_ROUTE_SPEAKER);
+		engine_set_route(&e, T48AC_ROUTE_NONE);
+		/* the headset; SPEAKER and anything else is the loudspeaker as before */
+		engine_set_approute(&e, T48AC_ROUTE_HEADSET);
+		CHECK(engine_hw_row(&e) == T48AC_ROUTE_HEADSET);
+		engine_set_approute(&e, T48AC_ROUTE_SPEAKER);
+		CHECK(e.approute == T48AC_ROUTE_NONE && engine_hw_row(&e) == ROUTE_APPMIC);
+		engine_set_approute(&e, 9);
+		CHECK(e.approute == T48AC_ROUTE_NONE);
+		/* with no microphone, the app's route still sets the hardware (its sound is heard there) */
 		engine_set_appmic(&e, 0);
+		engine_set_approute(&e, T48AC_ROUTE_HANDSET);
+		CHECK(engine_hw_row(&e) == T48AC_ROUTE_HANDSET);
+		engine_set_approute(&e, T48AC_ROUTE_NONE);
+		/* off */
 		CHECK(engine_hw_row(&e) == ROUTE_ALERT && !engine_appmic_frame(&e, mic, out));
 	}
 	T_DONE("test_appmic");

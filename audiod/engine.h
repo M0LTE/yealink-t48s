@@ -33,6 +33,7 @@ struct engine {
 	int app_gain;		/* what the app's sound was last mixed at, Q15 */
 	int app_heard;		/* the last tick played some of it */
 	int appmic;		/* an app's microphone is on (on hook: the APPMIC row) */
+	int approute;		/* NONE, or HANDSET or HEADSET: the app in front is heard there (APPROUTE) */
 	int appmic_settle;	/* frames still to send it as silence after the microphone came on */
 	struct dcblock appmic_dc;
 };
@@ -81,10 +82,21 @@ static inline int engine_appmic_held(const struct engine *e)
  * taken off), or 0 if it is to have silence (held, or settling). */
 int engine_appmic_frame(struct engine *e, const int16_t *mic_in, int16_t *out);
 
-/* Row of the route table the hardware should be set up for */
+/* Where the app in front is heard and hears from while no call is up
+ * (t48ac_route; SPEAKER is the same as NONE). Changing it with the
+ * microphone on sends the app silence again while the new one settles. */
+void engine_set_approute(struct engine *e, int route);
+
+/* Row of the route table the hardware should be set up for. A call's route
+ * first; then the app's, unless the phone rings (the ringer is never put in
+ * an earpiece); then the loudspeaker. */
 static inline int engine_hw_row(const struct engine *e)
 {
-	return e->route ? e->route : e->appmic ? ROUTE_APPMIC : ROUTE_ALERT;
+	if (e->route)
+		return e->route;
+	if (e->approute && !e->ring)
+		return e->approute;
+	return e->appmic ? ROUTE_APPMIC : ROUTE_ALERT;
 }
 
 /* True while a tone, the ringer or a key sound is playing */

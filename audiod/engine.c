@@ -156,6 +156,20 @@ void engine_set_appmic(struct engine *e, int on)
 	e->appmic = on;
 }
 
+void engine_set_approute(struct engine *e, int route)
+{
+	if (route != T48AC_ROUTE_HANDSET && route != T48AC_ROUTE_HEADSET)
+		route = T48AC_ROUTE_NONE;
+	if (route == e->approute)
+		return;
+	e->approute = route;
+	/* another microphone, and its front end thumps as it comes on */
+	if (e->appmic) {
+		e->appmic_settle = SETTLE_FRAMES;
+		memset(&e->appmic_dc, 0, sizeof(e->appmic_dc));
+	}
+}
+
 int engine_appmic_frame(struct engine *e, const int16_t *mic_in, int16_t *out)
 {
 	if (!e->appmic)
