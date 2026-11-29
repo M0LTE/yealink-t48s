@@ -354,6 +354,7 @@ void audioc_tick(long long now);
 void audioc_readable(void);
 const struct t48ac_state *audioc_state(void);   /* NULL until the service has said */
 void audioc_route(int route);
+void audioc_mic(int what, int ring_fd);   /* T48AC_MIC_*, and the ring when the service has not got it */
 void audioc_volume(int which, int level);
 void audioc_mute(int on);
 void audioc_tone(int tone);

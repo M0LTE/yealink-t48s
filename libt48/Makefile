@@ -9,7 +9,7 @@ O ?= build
 CFLAGS ?= -O2
 CFLAGS += -std=gnu99 -Wall -Wextra -Wno-format-truncation -D_GNU_SOURCE -ffunction-sections -fdata-sections -Iinclude
 
-OBJ = $(O)/draw.o $(O)/image.o $(O)/json.o $(O)/app.o $(O)/ws.o $(O)/kbd.o $(O)/theme.o $(O)/ui.o $(O)/sound.o \
+OBJ = $(O)/draw.o $(O)/image.o $(O)/json.o $(O)/app.o $(O)/ws.o $(O)/kbd.o $(O)/theme.o $(O)/ui.o $(O)/sound.o $(O)/mic.o \
 	$(O)/fonts_gen.o $(O)/fonts_plex.o $(O)/fonts_figtree.o
 
 all: $(O)/libt48.a $(O)/examples/clock/clock $(O)/examples/fliptest/fliptest $(O)/examples/tones/tones $(O)/examples/lamps/lamps

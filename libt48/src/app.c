@@ -468,6 +468,9 @@ t48_surface *t48_flip(void)
     return &flip_s[flip_draw];
 }
 
+/* for the other parts of the library that speak to the shell (mic.c); not in t48.h */
+void t48_send_msg(int type, const void *payload, int len) { send_msg(type, payload, (size_t)len); }
+
 /* ---------- lamps (level 5) ---------- */
 
 int t48_lamps_ok(void) { return shell_api >= 5; }
