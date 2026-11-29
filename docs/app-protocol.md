@@ -1,6 +1,6 @@
 # The app protocol
 
-API level 7. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
+API level 8. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
 
 ## What an app is given
 
@@ -44,7 +44,7 @@ Shell to app:
 
 | Type | Name | Payload |
 |---|---|---|
-| 1 | HELLO | `u16 api, u16 width, u16 height, u16 format (0 = XRGB8888), u32 stride, u32 size`, and from level 6 `u32 flags` (1: touch, 2: soft keys). Always first. An app takes as much of it as came: 16 bytes before level 6, 20 since. |
+| 1 | HELLO | `u16 api, u16 width, u16 height, u16 format (0 = XRGB8888), u32 stride, u32 size`, and from level 6 `u32 flags` (1: touch, 2: soft keys, 4 from level 8: this app has the [phone keys](#phone-keys)). Always first. An app takes as much of it as came: 16 bytes before level 6, 20 since. |
 | 2 | SETTING | `key=value` text, no terminator. One per setting in the manifest, before START. |
 | 3 | START | none. Map the buffer, answer READY, draw. |
 | 4 | KEY | `u16 code, u8 state (1 pressed, 0 released), u8 0`. To a level 3 app: `u16 code, u8 state, u8 0 x 5, u64 time` |
@@ -68,6 +68,7 @@ App to shell:
 | 0x86 | LAMPS | level 5: `u8 set, u8 release, u8 level[4]`. See [Lamps](#lamps) |
 | 0x87 | LAMP_PATTERN | level 5: `u8 mask, u8 flags, u16 count`, then `count` keys of `u16 ms, u8 level, u8 0` |
 | 0x88 | MIC | level 7: `u8 on, u8 0 x 3`. Start (1) or stop (0) the [microphone](#microphone) |
+| 0x89 | ROUTE | level 8: `u8 route, u8 0 x 3`. Where the app is heard and hears from: 0 the loudspeaker, 1 the handset, 2 the headset. See [Phone keys](#phone-keys) |
 
 Key codes: digits, `*` and `#` are their ASCII characters; up 0x100, down 0x101, left 0x102, right 0x103, OK 0x104, back 0x105. Level 3: the four soft keys of a phone that has them, left to right, 0x110 to 0x113.
 
@@ -148,7 +149,7 @@ u32 waiting     the app's: not 0 asks to be woken when wr moves
 - **To start:** send MIC 1. While the app is in front the service writes 320 samples every 20 ms at `data[wr % frames]` onwards and then adds 320 to `wr`, which counts up for ever and wraps at 2^32. MIC 0 stops it. A permission alone does not switch the microphone on.
 - **To read:** keep your own count of what you have read, and take what lies between it and `wr`. The service never waits for the app and never looks at what it has read: more than `frames` behind, and the oldest are gone.
 - **To wait:** set `waiting` to 1 and sleep in `futex(FUTEX_WAIT)` on `wr`, with a timeout. The service wakes it after each write.
-- **On hook only, for now.** The base microphone, with the loudspeaker as for an app's sound. Lifting the handset, Speaker and Headset start a call as they always do, and the app is paused.
+- **The base microphone,** with the loudspeaker as for an app's sound. Lifting the handset, Speaker and Headset start a call as they always do, and the app is paused, unless the app has taken over the [phone keys](#phone-keys): then ROUTE moves the microphone to the handset or headset.
 - **Settling.** The first 0.5 s after it comes on is silence while the microphone's front end settles, with `state` 2. The DC offset is taken off.
 - **Calls win.** While the phone rings or plays a tone, `state` is 2 and silence is written at the same rate.
 - **Off the screen,** from PAUSE on, nothing is written and `state` is 0. It starts again by itself on RESUME if the app had asked for it. `state` is also 0 when there is no audio service, as in the simulator.
@@ -158,6 +159,20 @@ u32 waiting     the app's: not 0 asks to be woken when wr moves
 With libt48: `t48_mic_open()` (sends MIC 1), `t48_mic_read()` and `t48_mic_available()` (never wait), `t48_mic_wait()`, `t48_mic_live()` (state 1), `t48_mic_lost()` (samples lost by reading too slowly), `t48_mic_close()` (MIC 0). The smallest program that hears anything is [`libt48/examples/mic`](../libt48/examples/mic/mic.c), a level meter.
 
 In the simulator there is no microphone unless it is given an audio service: run `t48-audiod --mic in.wav` and give the simulator `--audio` with its control socket.
+
+## Phone keys
+
+Level 8, for an app whose manifest has the `override-phone` permission, while it is in front. HELLO's flag 4 says it has them; with libt48, `t48_phone_keys()`.
+
+- **The keys.** Lifting the handset, Speaker, Headset and Mute come to the app as KEY, each press and release, in place of starting a call: `0x120` HOOK (press: the handset lifted; release: put down), `0x121` SPEAKER, `0x122` HEADSET, `0x123` MUTE.
+- **The rest stay the shell's:** the volume keys, Hold, Transfer, Redial, Message, and Home (a long press on X), which is how the owner leaves the app to make a call.
+- **Where the handset is.** After START and RESUME a handset already lifted is sent as a HOOK press. PAUSE means every phone key is up: anything the app did because one was down ends there.
+- **Calls win.** A call ringing pauses the app and gives the keys back, so lifting the handset answers it as usual.
+- **Leaving with the handset lifted** (Home, a crash) starts nothing: no dial tone until the handset has been put down and lifted again.
+- **ROUTE** moves the app's [sound](#sound) and [microphone](#microphone) to the handset or headset, and back to the loudspeaker. Off the screen they go back to the loudspeaker by themselves, and a ringing phone always uses the loudspeaker.
+- **Without the permission,** or for an app written for an older level, the keys start calls as always and ROUTE is ignored (the shell logs it once).
+
+With libt48: `t48_phone_keys()`, `T48_KEY_HOOK` and the others as key events, and `t48_audio_route(T48_ROUTE_HANDSET)` (`T48_ROUTE_SPEAKER`, `T48_ROUTE_HEADSET`). A radio, for example, keys its transmitter on HOOK pressed and releases it on HOOK released, with the handset's microphone.
 
 ## Lamps
 
@@ -231,7 +246,7 @@ An app written for level 1 skips THEME and never looks at the font file: it keep
 ## Life of an app
 
 1. The shell sends HELLO, the settings, THEME, START. The app answers READY and sends its first DAMAGE. An app that has not answered within 5 seconds is killed.
-2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are never sent.
+2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are not sent, except the hook, Speakerphone, Headset and Mute to an app that has taken them over ([Phone keys](#phone-keys), level 8).
 3. PAUSE arrives when the owner goes Home or a call takes the screen. Its sound stops at that moment, and its [lamps](#lamps) go back to the phone. The app should stop drawing, close network connections and forget any keys it thinks are held. One second later (or at once if it sends PAUSED) it is frozen with SIGSTOP. RESUME follows a SIGCONT; the shell repaints the whole screen from the buffer at that moment, so an app whose picture is still right has nothing to send.
 4. QUIT means go. An app still there after one second is killed. An app may also just exit when it is finished: exit status 0 returns to the launcher quietly, anything else (or a crash) shows the owner a message.
 5. An app that stops reading its socket for so long that the shell cannot queue more events is killed.
@@ -264,5 +279,5 @@ An installed app is a folder holding `manifest.json`, the program and an icon. T
 - `name`, `version` and `description` are shown to the owner; `t48-pack` (in the SDK) needs `name` and `version`, and copies `description` into the feed.
 - `category`: one of `General`, `Games`, `Radio`, `Tools`, `Media`, as written. The app manager groups apps by it ([apps.md](apps.md)); without one the app is General. `t48-pack` refuses any other value and copies it into the feed. Older firmware ignores it.
 - `icon` is a binary PPM (P6) up to 96 x 96 for now; without one the launcher shows the name's first letter. PNG will follow when libt48 can read it.
-- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `network` is not enforced yet.
+- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `override-phone` is enforced: without it the app gets no [phone keys](#phone-keys). `network` is not enforced yet.
 - `settings`: each has a `key`, a `label`, a `type` (`text`, `number`, `bool` or `password`) and a `default`, and reaches the app as a SETTING message. The value is the manifest's default unless the owner has changed it in Settings, App settings ([settings.md](settings.md#an-apps-settings)), which keeps it in `/data/config/apps/<id>.conf`.

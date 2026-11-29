@@ -96,8 +96,9 @@ For the shell to adopt: [`audiod/include/t48_audio_ctl.h`](../audiod/include/t48
 | GET | none | answered with STATE |
 | APP | `u8`: 0 gone, 1 off the screen, 2 in front; then optional `u8 ring`: 1 when a new app's ring comes as a descriptor beside this message. A ring that fails the checks is refused before the one playing is let go | [An app's sound](#an-apps-sound) |
 | MIC | `u8`: 0 gone, 1 off, 2 on; then optional `u8 ring`, as for APP | [An app's microphone](#an-apps-microphone) |
+| APPROUTE | `u8 route`: 0 none or 2 speaker (the loudspeaker and base microphone, as before), 1 handset, 3 headset | [An app's route](#an-apps-route) |
 
-The service sends STATE (route, mute, tone, ring, the ringtone, whether baresip's call stream is up, the volumes, what the hardware can do, where the app is and whether its sound is playing, whether an app's microphone is on and live) in answer to HELLO and GET and whenever any of it changes, and ERROR for a message it refuses.
+The service sends STATE (route, mute, tone, ring, the ringtone, whether baresip's call stream is up, the volumes, what the hardware can do, where the app is and whether its sound is playing, whether an app's microphone is on and live, the app's route) in answer to HELLO and GET and whenever any of it changes, and ERROR for a message it refuses.
 
 What the shell does with it:
 
@@ -161,13 +162,23 @@ The app's side is in [app-protocol.md](app-protocol.md#microphone); `appmic.c` i
 
 **Rules:**
 
-- **On hook only.** While MIC is on and no route is set the hardware runs the `appmic` row of the route table: the alert row (loudspeaker, so an app's sound still plays) with the base microphone on at the speakerphone's gains, no echo control. It has not been checked on a phone, and is in the routes file like the others. Off hook belongs to the call for now.
+- **On hook, unless the app has a route.** While MIC is on and no route is set the hardware runs the `appmic` row of the route table: the alert row (loudspeaker, so an app's sound still plays) with the base microphone on at the speakerphone's gains, no echo control. It has not been checked on a phone, and is in the routes file like the others. An app that has taken over the phone keys can move it to the handset or headset ([below](#an-apps-route)).
 - **Settling.** The first 25 frames (0.5 s) after it comes on, and after the phone goes back on hook, are written as silence: the same thump the call path holds back. The DC filter learns meanwhile, so the first frame the app hears has no offset.
 - **Calls win.** While RING is on, a tone plays or a route is set, silence is written at the same rate and the ring's `state` says held.
 - **Nothing goes anywhere else.** The app's microphone is never mixed into the loudspeaker or sent on the call stream.
 - **The hardware** runs while it is on, and idles as usual after it goes off.
 
 Tested in `test_appmic` (the ring: only a sealed memfd of the right size is taken, every sample once and in order round the ring, an app that scribbles on the header cannot move where the service writes; the engine: its row, the settling, the DC, calls win), the socket test (the real daemon with a WAV file as the microphone, at 16000 samples a second, held while ringing and while a route is set, settling again back on hook, nothing on the loudspeaker), and `shell/tests/sound/mic-test.sh` (the simulator, the example app and the service together).
+
+## An app's route
+
+APPROUTE says where the app in front is heard and hears from while no call is up. The shell sends it for an app that has taken over the phone keys (`override-phone`, [app-protocol.md](app-protocol.md#phone-keys)), and sends none again when that app leaves the front or the shell goes away.
+
+- **The hardware row** is the call's route if one is set; else the app's (handset or headset rows, as a call uses them, side tone included); else `appmic` or `alert` as before. While RING is on the app's route is not used: the ringer is never put in an earpiece.
+- **It is not a call.** The call stream gets nothing, the app's sound and microphone are not held for it, and MUTE does not apply.
+- **Changing it** with the microphone on writes silence again for 0.5 s while the new microphone settles.
+
+Tested in `test_appmic` (the rows, the ringer kept out of the earpiece, a call's route first, the settling) and `shell/tests/sound/mic-test.sh` (`phonekeys.script`: the simulator, a test app and the service together).
 
 ## The route table
 
