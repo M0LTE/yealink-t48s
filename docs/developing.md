@@ -47,6 +47,7 @@ tools/test-install.sh bytes SET BACKUP    # the PC installer, the same way
 sudo tools/test-owner.sh ubi SET          # both app steps on Linux's simulated flash chip
 sudo tools/test-install.sh ubi SET
 tools/test-userenv.sh; tools/test-bootmode.sh; tools/test-live.sh
+sh tools/test-ethaddr.sh     # the MAC address from U-Boot's environment
 ```
 
 ## Tools

@@ -70,6 +70,9 @@ jobs:
       - name: Flash layout check (the driver's rule for writing anything, on made-up environments)
         run: sh tools/test-layout.sh
 
+      - name: MAC address from U-Boot's environment (the Ethernet driver's reading, on made-up environments)
+        run: sh tools/test-ethaddr.sh
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
