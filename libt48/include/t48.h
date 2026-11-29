@@ -405,7 +405,7 @@ int t48_mic_rate(void);                           /* 16000 */
  *
  * t48_audio_route() moves the app's sound and microphone to the handset or
  * headset and back to the loudspeaker (T48_ROUTE_*). Off the screen they go
- * back to the loudspeaker by themselves.
+ * back to the loudspeaker by themselves, and stay there until it asks again.
  *
  * Calls. A call that comes in does not pause the app. One that calls
  * t48_calls_take(1) gets T48_EV_CALL, state 1, when one rings, and shows it

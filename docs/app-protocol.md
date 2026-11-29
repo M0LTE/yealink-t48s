@@ -171,7 +171,7 @@ Level 8, for an app whose manifest has the `override-phone` permission, while it
 - **The shell keeps** the volume keys and Home (a long press on X), which is how the owner leaves the app to make a call.
 - **Where the handset is.** After START and RESUME a handset already lifted is sent as a HOOK press. PAUSE means every phone key is up: anything the app did because one was down ends there.
 - **Leaving with the handset lifted** (Home, a crash) starts nothing: no dial tone until the handset has been put down and lifted again.
-- **ROUTE** moves the app's [sound](#sound) and [microphone](#microphone) to the handset or headset, and back to the loudspeaker. Off the screen they go back to the loudspeaker by themselves, and the ringer always uses the loudspeaker.
+- **ROUTE** moves the app's [sound](#sound) and [microphone](#microphone) to the handset or headset, and back to the loudspeaker. Off the screen they go back to the loudspeaker by themselves and stay there: an app that wants the handset again when it is back sends ROUTE again (a handset still lifted comes as a HOOK press). The ringer always uses the loudspeaker.
 - **Without the permission,** or for an app written for an older level, the keys start calls as always and ROUTE and CALLS are ignored (the shell logs it once).
 
 **Incoming calls.** A call that comes in while the app has the phone does not pause it.

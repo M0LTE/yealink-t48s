@@ -191,10 +191,14 @@ int app_phone_keys(void)
 
 /* Tell the audio service where the app in front is heard (APPROUTE): what it
  * asked for while it has the phone keys, else the loudspeaker. Only when that
- * changes. */
+ * changes. Losing the keys forgets the route: the app was told every key is
+ * up, and asks again when it is back. */
 static void route_sync(void)
 {
-    if (!app_phone_keys()) phone_app_lost();   /* a call it was showing becomes the phone's */
+    if (!app_phone_keys()) {
+        phone_app_lost();   /* a call it was showing becomes the phone's */
+        app.route = T48_ROUTE_SPEAKER;
+    }
     int want = !app_phone_keys() ? T48AC_ROUTE_NONE
              : app.route == T48_ROUTE_HANDSET ? T48AC_ROUTE_HANDSET
              : app.route == T48_ROUTE_HEADSET ? T48AC_ROUTE_HEADSET : T48AC_ROUTE_NONE;

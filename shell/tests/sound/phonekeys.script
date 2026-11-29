@@ -53,8 +53,17 @@ key ok
 expect app
 waitstate phonekeys 1 2000
 waitstate audio.approute handset 1000
+# put down while away: back in front, the handset route it had asked for is forgotten
+key x 1000
+expect launcher
 hook on
-waitstate audio.approute none 1000
+wait 300
+expect launcher
+key ok
+expect app
+waitstate phonekeys 1 2000
+wait 300
+expectstate audio.approute none
 shot shots/phonekeys.png
 # a call while it has the phone: it shows it; the phone's screen stays away, and the ringer is silent until it asks
 run sh -c "echo incoming 1002 Bob > simdata/sip.sock.cmd"
