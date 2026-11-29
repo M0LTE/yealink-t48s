@@ -20,8 +20,10 @@
  * 5 added the lamps (LAMPS, LAMP_PATTERN), for an app with the "lamps" permission.
  * 6 added screens of other sizes: HELLO's flags, and the screen's own size for an
  * app whose manifest says "screen": "any". An older app takes the HELLO it knows.
- * 7 added the microphone (the mic ring, MIC), for an app with the "audio-in" permission. */
-#define T48_API_LEVEL 7
+ * 7 added the microphone (the mic ring, MIC), for an app with the "audio-in" permission.
+ * 8 added the phone keys (HOOK, SPEAKER, HEADSET and MUTE as KEY) and ROUTE, for an
+ * app with the "override-phone" permission. */
+#define T48_API_LEVEL 8
 
 /* The shell starts the app with these in its environment. */
 #define T48_ENV_SOCKET "T48_SOCKET_FD"   /* number of the socket file descriptor */
@@ -63,6 +65,7 @@ struct t48_msg_hdr {
 #define T48_MSG_LAMP_PATTERN 0x87  /* level 5: struct t48_msg_lamp_pattern, then its keys: the shell fades these lamps by itself */
 
 #define T48_MSG_MIC 0x88           /* level 7: struct t48_msg_mic: start or stop the microphone */
+#define T48_MSG_ROUTE 0x89         /* level 8: struct t48_msg_route: where the app is heard and hears from */
 
 #define T48_FORMAT_XRGB8888 0  /* one 32-bit word per pixel, 0x00RRGGBB */
 
@@ -78,6 +81,7 @@ struct t48_msg_hello {
 #define T48_HELLO_V1_SIZE 16   /* the message before level 6 */
 #define T48_HELLO_TOUCH 1      /* the screen takes touches */
 #define T48_HELLO_SOFTKEYS 2   /* there are four soft keys under the screen (T48_KEY_SOFT1 to 4) */
+#define T48_HELLO_PHONE 4      /* level 8: this app has the phone keys ("override-phone") */
 
 struct t48_msg_ready {
     uint16_t api;       /* the API level the app was written for */
@@ -303,6 +307,27 @@ struct t48_msg_mic {
     uint8_t pad[3];
 };
 
+/* The phone keys and routes (level 8), for an app whose manifest has the
+ * "override-phone" permission. While it is in front, lifting the handset,
+ * Speaker, Headset and Mute come to it as KEY (T48_KEY_HOOK and on, below)
+ * instead of starting a call; Home, the volume keys and the other phone keys
+ * stay the shell's. HOOK's press is the handset lifted and its release the
+ * handset put down; after START and RESUME a lifted handset is sent as a
+ * press. PAUSE means every phone key is up. A call ringing pauses the app and
+ * takes the keys back, so lifting the handset answers it.
+ *
+ * ROUTE says where the app's sound is played and its microphone heard while
+ * no call is up: the loudspeaker and the base microphone (the default), the
+ * handset, or the headset. Off the screen it goes back to the loudspeaker. */
+#define T48_ROUTE_SPEAKER 0
+#define T48_ROUTE_HANDSET 1
+#define T48_ROUTE_HEADSET 2
+
+struct t48_msg_route {
+    uint8_t route;        /* T48_ROUTE_* */
+    uint8_t pad[3];
+};
+
 struct t48_msg_rect {
     uint16_t x, y, w, h;
 };
@@ -320,6 +345,10 @@ struct t48_msg_rect {
 #define T48_KEY_SOFT2 0x111
 #define T48_KEY_SOFT3 0x112
 #define T48_KEY_SOFT4 0x113
+#define T48_KEY_HOOK 0x120     /* level 8, "override-phone": press, the handset lifted; release, put down */
+#define T48_KEY_SPEAKER 0x121  /* level 8, "override-phone": the Speaker key */
+#define T48_KEY_HEADSET 0x122  /* level 8, "override-phone": the Headset key */
+#define T48_KEY_MUTE 0x123     /* level 8, "override-phone": the Mute key */
 
 #define T48_TOUCH_UP 0
 #define T48_TOUCH_DOWN 1

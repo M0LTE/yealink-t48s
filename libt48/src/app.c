@@ -212,6 +212,13 @@ int t48_app_init(void)
 t48_surface *t48_screen(void) { return &screen; }
 int t48_has_touch(void) { return (hello_flags & T48_HELLO_TOUCH) != 0; }
 int t48_has_softkeys(void) { return (hello_flags & T48_HELLO_SOFTKEYS) != 0; }
+int t48_phone_keys(void) { return shell_api >= 8 && (hello_flags & T48_HELLO_PHONE) != 0; }
+
+void t48_audio_route(int route)
+{
+    struct t48_msg_route r = {(uint8_t)route, {0}};
+    if (shell_api >= 8) send_msg(T48_MSG_ROUTE, &r, sizeof r);
+}
 int t48_fd(void) { return sock; }
 
 void t48_damage(int x, int y, int w, int h)

@@ -388,6 +388,27 @@ int t48_mic_live(void);                           /* 1: the microphone is heard 
 unsigned t48_mic_lost(void);                      /* samples lost to reading too slowly, since t48_mic_open */
 int t48_mic_rate(void);                           /* 16000 */
 
+/* ---------- the phone keys (level 8) ----------
+ *
+ * For an app whose manifest has the "override-phone" permission. While it is
+ * in front, lifting the handset and the Speaker, Headset and Mute keys come
+ * to it as key events instead of starting a call:
+ *
+ *     T48_KEY_HOOK      down: the handset lifted, up: put down
+ *     T48_KEY_SPEAKER, T48_KEY_HEADSET, T48_KEY_MUTE    each press and release
+ *
+ * A handset already lifted when the app starts or comes back to the front is
+ * sent as T48_KEY_HOOK down. A pause means every phone key is up: anything
+ * the app was holding down because of one ends there. A ringing call pauses
+ * the app and takes the keys back, so lifting the handset answers it. Home
+ * (a long press on X) and the volume keys are always the shell's.
+ *
+ * t48_audio_route() moves the app's sound and microphone to the handset or
+ * headset and back to the loudspeaker (T48_ROUTE_*). Off the screen they go
+ * back to the loudspeaker by themselves. */
+int t48_phone_keys(void);                         /* 1: this app has the phone keys (permission, and a shell at level 8) */
+void t48_audio_route(int route);                  /* T48_ROUTE_SPEAKER, T48_ROUTE_HANDSET or T48_ROUTE_HEADSET */
+
 /* ---------- lamps (level 5) ----------
  *
  * For an app whose manifest has the "lamps" permission, while it is in front:

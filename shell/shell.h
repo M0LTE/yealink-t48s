@@ -205,6 +205,8 @@ int phone_idle_key(int code);                /* a key on the idle screen: 1 if t
 void phone_touch(int x, int y);              /* a tap on a phone screen */
 void phone_touch_up(void);                   /* a finger lifted from the call screen */
 void phone_hook(int off_hook);
+void phone_hook_quiet(int off_hook);       /* the handset moved while the app in front has it: noted only */
+int phone_hook_off(void);                  /* the handset is lifted */
 int phone_timeout(long long now);
 void phone_tick(long long now);
 void phone_draw(void);                       /* the call screen, whichever it is now */
@@ -354,6 +356,7 @@ void audioc_tick(long long now);
 void audioc_readable(void);
 const struct t48ac_state *audioc_state(void);   /* NULL until the service has said */
 void audioc_route(int route);
+void audioc_approute(int route);            /* T48AC_ROUTE_*: where the app in front is heard, while no call is up */
 void audioc_mic(int what, int ring_fd);   /* T48AC_MIC_*, and the ring when the service has not got it */
 void audioc_volume(int which, int level);
 void audioc_mute(int on);
@@ -476,6 +479,7 @@ void app_touch(int state, int x, int y);
 void app_theme(void);                      /* tell it the look, which has changed */
 int app_fd(void);                          /* -1 if none */
 int app_sound(void);                       /* the app in front has sound: the volume keys are its */
+int app_phone_keys(void);                  /* the app in front has the hook, Speaker, Headset and Mute (override-phone) */
 void app_sound_link(void);                 /* the audio service is there (again): hand it the app's ring */
 int app_flip(void);                        /* the flip buffer the app last asked for, -1: it draws by DAMAGE */
 void app_flip_show(void);                  /* put that buffer on the screen (again) */

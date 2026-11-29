@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# An app that takes over the phone keys (level 8, override-phone), with the audio
+# service on its file backend (mic-test.sh starts it and checks the logs afterwards).
+run mkdir -p simdata/installed && cp -r extra/phonekeys extra/nophonekeys simdata/installed/
+waitstate audio up 3000
+key ok
+expect launcher
+# Clock, Crasher, No phone keys, Phone keys
+key right
+key right
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid phonekeys
+waitstate phonekeys 1 2000
+# the handset lifted: the app gets it, no dialler, and its sound goes to the handset
+hook off
+wait 300
+expect app
+expectstate appid phonekeys
+waitstate audio.approute handset 1000
+expectstate audio.route none
+expectstate audio.tone 0
+# Speaker, Mute and Headset are the app's too
+key speaker
+key mute
+key headset
+wait 300
+expect app
+expectstate audio.route none
+# put down: back to the loudspeaker
+hook on
+wait 300
+expect app
+waitstate audio.approute none 1000
+# Home with the handset lifted: the keys and the route go back, and no dial tone starts
+hook off
+waitstate audio.approute handset 1000
+key x 1000
+expect launcher
+expectstate phonekeys 0
+waitstate audio.approute none 1000
+expectstate audio.tone 0
+expectstate audio.route none
+# back in front: a handset still lifted is a press
+key ok
+expect app
+waitstate phonekeys 1 2000
+waitstate audio.approute handset 1000
+hook on
+waitstate audio.approute none 1000
+shot shots/phonekeys.png
+key x
+waitscreen launcher 2000
+expectstate app none
+# the same app without the permission: the handset starts a call as always
+key left
+key ok
+waitframe 3000
+expect app
+expectstate appid nophonekeys
+wait 500
+expectstate phonekeys 0
+hook off
+expect call
+hook on
+expect app
+expectstate audio.approute none
+key x
+waitscreen launcher 2000

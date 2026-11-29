@@ -55,6 +55,9 @@ static struct {
     int mic_fd;               /* its microphone ring (level 7), ours to hand to the audio service; -1: it has no microphone */
     int mic_told;             /* what the audio service was last told: T48AC_MIC_*, -1: nothing, it has not got the ring */
     int mic_want;             /* the app has asked for the microphone (MIC 1); 2: asked without the permission, and the log says so */
+    int phone;                /* 1: it may have the phone keys (level 8, the "override-phone" permission); 2: it sent ROUTE without, and the log says so */
+    int route;                /* T48_ROUTE_* it asked for */
+    int route_told;           /* what the audio service was last told: T48AC_ROUTE_*, -1: nothing since it (re)connected */
     uint32_t *flip_map;       /* the flip buffers, where the shell copies them; NULL: the screen shows them itself */
     int flip_count;
     size_t flip_size;
@@ -150,6 +153,8 @@ static int make_sound(void)
 int app_sound(void) { return app.state == APP_RUNNING && app.sound_fd >= 0; }
 
 static void mic_sync(void);
+static void route_sync(void);
+static void hook_tell(void);
 
 /* Tell the audio service where the app is: in front (played), off the screen
  * (silent, at once), or gone. Only when that changes. */
@@ -167,8 +172,38 @@ void app_sound_link(void)
 {
     app.sound_told = -1;
     sound_sync();
+    app.route_told = -1;
     app.mic_told = -1;
     mic_sync();
+}
+
+/* ---------- the phone keys (level 8) ---------- */
+
+/* Does the app have the hook, Speaker, Headset and Mute now? Only with the
+ * permission, only one that knows level 8, and only in front: a call ringing
+ * pauses it, which gives them back. */
+int app_phone_keys(void)
+{
+    return app.state == APP_RUNNING && app.phone == 1 && app.api >= 8;
+}
+
+/* Tell the audio service where the app in front is heard (APPROUTE): what it
+ * asked for while it has the phone keys, else the loudspeaker. Only when that
+ * changes. */
+static void route_sync(void)
+{
+    int want = !app_phone_keys() ? T48AC_ROUTE_NONE
+             : app.route == T48_ROUTE_HANDSET ? T48AC_ROUTE_HANDSET
+             : app.route == T48_ROUTE_HEADSET ? T48AC_ROUTE_HEADSET : T48AC_ROUTE_NONE;
+    if (want == app.route_told || !audioc_connected()) return;
+    audioc_approute(want);
+    app.route_told = want;
+}
+
+/* A handset already lifted when the app has the keys again is a press */
+static void hook_tell(void)
+{
+    if (app_phone_keys() && phone_hook_off()) app_key(T48_KEY_HOOK, 1);
 }
 
 /* ---------- the microphone (level 7) ---------- */
@@ -195,6 +230,7 @@ static int make_mic(void)
  * is frozen. Only when that changes. */
 static void mic_sync(void)
 {
+    route_sync();   /* the same moments: the app's route follows its state too */
     int want = app.state == APP_NONE ? T48AC_MIC_GONE
              : (app.state == APP_STARTING || app.state == APP_RUNNING) && app.mic_want == 1 ? T48AC_MIC_ON : T48AC_MIC_OFF;
     if (app.mic_fd < 0 || want == app.mic_told || !audioc_connected()) return;
@@ -407,6 +443,8 @@ int app_launch(const struct manifest *m)
     app.sound_fd = sound_fd;   /* ours stays open: the audio service may need it again */
     app.sound_told = -1;
     app.lamps = manifest_may(m, "lamps");
+    app.phone = manifest_may(m, "override-phone");
+    app.route_told = -1;
     app.mic_fd = mic_fd;       /* ours stays open too */
     app.mic_told = -1;
     app.state = APP_STARTING;
@@ -427,7 +465,8 @@ int app_launch(const struct manifest *m)
            w == SW && h == SH ? "" : " fitted to the screen");
 
     struct t48_msg_hello hello = {T48_API_LEVEL, (uint16_t)w, (uint16_t)h, T48_FORMAT_XRGB8888, (uint32_t)w * 4, (uint32_t)bytes,
-                                  (L.touch ? T48_HELLO_TOUCH : 0) | (L.softkeys ? T48_HELLO_SOFTKEYS : 0)};
+                                  (L.touch ? T48_HELLO_TOUCH : 0) | (L.softkeys ? T48_HELLO_SOFTKEYS : 0) |
+                                  (app.phone ? T48_HELLO_PHONE : 0)};
     send_msg(T48_MSG_HELLO, &hello, sizeof hello);
     struct t48_msg_flipinfo fi = {(uint16_t)flip_count, 0, (uint32_t)flip_size, flip_period};
     send_msg(T48_MSG_FLIPINFO, &fi, sizeof fi);
@@ -484,6 +523,7 @@ void app_resume(void)
     mic_sync();
     send_msg(T48_MSG_RESUME, NULL, 0);
     logmsg("app %s resumed", app.id);
+    hook_tell();
 }
 
 void app_quit(void)
@@ -560,6 +600,9 @@ void app_readable(void)
             if (app.state == APP_STARTING) {
                 app.state = APP_RUNNING;
                 logmsg("app %s ready (API level %d)", app.id, r.api);
+                if (app_phone_keys()) logmsg("app %s has the phone keys", app.id);
+                route_sync();
+                hook_tell();
             }
         } else if (h.type == T48_MSG_DAMAGE && h.len >= sizeof(struct t48_msg_rect)) {
             struct t48_msg_rect r;
@@ -606,6 +649,18 @@ void app_readable(void)
                 if ((mm.on != 0) != (app.mic_want == 1)) logmsg("app %s: microphone %s", app.id, mm.on ? "on" : "off");
                 app.mic_want = mm.on != 0;
                 mic_sync();
+            }
+        } else if (h.type == T48_MSG_ROUTE && h.len >= sizeof(struct t48_msg_route)) {
+            struct t48_msg_route mr;
+            memcpy(&mr, p, sizeof mr);
+            if (app.phone != 1) {
+                if (app.phone == 0) logmsg("app %s asked for a route without the override-phone permission: ignored", app.id);
+                app.phone = 2;
+            } else if (mr.route <= T48_ROUTE_HEADSET) {
+                static const char *const names[] = {"speaker", "handset", "headset"};
+                if (mr.route != app.route) logmsg("app %s: route %s", app.id, names[mr.route]);
+                app.route = mr.route;
+                route_sync();
             }
         } else if (h.type == T48_MSG_PAUSED) {
             if (app.state == APP_PAUSING) freeze();

@@ -49,8 +49,9 @@ $(O)/apps: $(LIB) tests/crasher.c tests/crasher.json
 # tests' launcher stays as it was: the flipping test, an app that speaks the protocol as level 2 did, the one that
 # plays notes, the one that sets the lamps (and the same again without the permission to), and the flipping test
 # again as an app that takes any size of screen (tests/small/04-apps.script); and for tests/sound/mic.script an
-# app that tries to hear the microphone without the permission
-$(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/*)
+# app that tries to hear the microphone without the permission; for tests/sound/phonekeys.script an app that
+# takes over the phone keys, and the same without the permission
+$(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/*)
 	rm -rf $@ && mkdir -p $@/level2
 	cp -r ../libt48/$(O)/examples/fliptest $@/fliptest
 	cp -r ../libt48/$(O)/examples/tones $@/tones
@@ -67,6 +68,11 @@ $(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.
 	mkdir -p $@/sneaky
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/sneaky/sneaky tests/sneaky.c $(LIB)
 	cp tests/sneaky.json $@/sneaky/manifest.json
+	mkdir -p $@/phonekeys
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/phonekeys/phonekeys tests/phonekeys.c $(LIB)
+	cp tests/phonekeys.json $@/phonekeys/manifest.json
+	cp -r $@/phonekeys $@/nophonekeys
+	sed -i -e 's/"id": "phonekeys"/"id": "nophonekeys"/' -e 's/"name": "Phone keys"/"name": "No phone keys"/' -e 's/\["override-phone"\]/[]/' $@/nophonekeys/manifest.json
 
 # feeds on disk for the app manager's tests
 $(O)/feeds: $(O)/apps tests/mkfeeds.sh ../sdk/t48-pack

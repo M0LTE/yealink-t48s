@@ -1473,7 +1473,7 @@ static void build_storeapp(const char *id)
         for (char *p = strtok_r(perms, " ", &save); p; p = strtok_r(NULL, " ", &save)) {
             size_t at = strlen(v);
             snprintf(v + at, sizeof v - at, "%s%s", at ? ", " : "",
-                     !strcmp(p, "network") ? "Network" : !strcmp(p, "audio-out") ? "Sound" : !strcmp(p, "audio-in") ? "Microphone" : !strcmp(p, "lamps") ? "Lamps" : p);
+                     !strcmp(p, "network") ? "Network" : !strcmp(p, "audio-out") ? "Sound" : !strcmp(p, "audio-in") ? "Microphone" : !strcmp(p, "lamps") ? "Lamps" : !strcmp(p, "override-phone") ? "Handset and phone keys" : p);
         }
     }
     add_info("Permissions", v);

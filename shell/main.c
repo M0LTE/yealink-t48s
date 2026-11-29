@@ -806,7 +806,14 @@ void shell_key(int code, int down)
 {
     if (backlight_key(code, down)) return;   /* it woke a dark screen, and that is all it does */
     if (code >= SK_VOLDOWN) {
-        /* phone keys stay with the shell, whatever is on the screen */
+        /* an app that has taken over the phone keys (override-phone) gets
+         * Speaker, Headset and Mute in place of the phone */
+        int k = code == SK_SPEAKER ? T48_KEY_SPEAKER : code == SK_HEADSET ? T48_KEY_HEADSET : code == SK_MUTE ? T48_KEY_MUTE : 0;
+        if (k && app_phone_keys()) {
+            app_key(k, down);
+            return;
+        }
+        /* the other phone keys stay with the shell, whatever is on the screen */
         shell_hold_redraw(1);
         phone_key(code, down);
         shell_hold_redraw(0);
@@ -962,6 +969,13 @@ void shell_touch(int state, int x, int y)
 void shell_hook(int off_hook)
 {
     backlight_wake("the handset");
+    if (app_phone_keys()) {
+        /* the app in front has the handset: no dial tone, no call. The phone
+         * keeps track of where it is, and does nothing when it is put down. */
+        phone_hook_quiet(off_hook);
+        app_key(T48_KEY_HOOK, off_hook);
+        return;
+    }
     shell_hold_redraw(1);
     phone_hook(off_hook);
     shell_hold_redraw(0);
@@ -1044,6 +1058,7 @@ const char *shell_state(const char *key)
     if (!strcmp(key, "screen")) return screen_names[scr];
     if (!strcmp(key, "app")) return app_states[app_state()];
     if (!strcmp(key, "appid")) return app_id()[0] ? app_id() : "-";
+    if (!strcmp(key, "phonekeys")) return app_phone_keys() ? "1" : "0";
     if (!strcmp(key, "flip")) return app_flip() >= 0 ? "on" : "off";
     if (!strncmp(key, "lamp.", 5)) return leds_shown(key + 5);
     if (!strncmp(key, "soft", 4) && key[4] >= '1' && key[4] <= '4' && !key[5]) return bar_state(key[4] - '1');

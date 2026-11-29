@@ -33,6 +33,10 @@ echo "== tests/sound/mic-t46s.script (with t48-audiod)"
 rm -rf simdata
 ./t48-sim --model t46s --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
     --audio "$RUN/ctl.sock" --script ../tests/sound/mic-t46s.script 2>sim-t46s.log || { cat sim-t46s.log "$RUN/audiod.log"; exit 1; }
+echo "== tests/sound/phonekeys.script (with t48-audiod)"
+rm -rf simdata
+./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
+    --audio "$RUN/ctl.sock" --script ../tests/sound/phonekeys.script 2>sim-phone.log || { cat sim-phone.log "$RUN/audiod.log"; exit 1; }
 kill $PID; wait $PID 2>/dev/null || true
 cat "$RUN/audiod.log"
 fails=0
@@ -46,5 +50,12 @@ check 'grep -q "mic: no microphone from this shell" sim.log' "and the app is tol
 check 'grep -q "sneaky: 0 tries got anywhere" sim.log && ! grep -q "sneaky: .*GOT IT" sim.log' "an app without the permission that tries anyway finds no ring and opens nothing"
 check '[ "$(grep -c "app sneaky asked for the microphone without the audio-in permission: ignored" sim.log)" = 1 ]' "its MIC by hand is ignored, and logged once for three tries"
 check 'grep -q "mic: listening: .* live" sim-t46s.log' "on a T46S too, at the screen's own size"
+# the phone keys (override-phone)
+check 'grep -q "phonekeys: phone keys: yes" sim-phone.log && grep -q "nophonekeys: phone keys: no" sim-phone.log' "an app knows whether it has the phone keys"
+check 'grep -q "phonekeys: speaker down" sim-phone.log && grep -q "phonekeys: mute down" sim-phone.log && grep -q "phonekeys: headset down" sim-phone.log' "Speaker, Mute and Headset reach the app that has them"
+check '[ "$(grep -c "phonekeys: hook down" sim-phone.log)" -ge 3 ]' "the handset reaches it, and a handset still lifted is a press when it is back in front"
+check 'grep -q "app route handset" "$RUN/audiod.log" && grep -q "app route speaker" "$RUN/audiod.log"' "its route reaches the audio service, and goes back"
+check 'grep -q "nophonekeys asked for a route without the override-phone permission: ignored" sim-phone.log' "without the permission a route is refused, and the log says so"
+check '! grep -q "nophonekeys: hook\|nophonekeys: speaker" sim-phone.log' "and no phone key reaches it"
 check 'grep -q "app microphone closed" "$RUN/audiod.log"' "the audio service let the ring go when the app quit"
 [ $fails = 0 ]

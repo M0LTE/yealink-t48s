@@ -1,0 +1,11 @@
+{
+  "id": "phonekeys",
+  "name": "Phone keys",
+  "version": "0.1.0",
+  "description": "Takes over the handset and the Speaker, Headset and Mute keys (a test)",
+  "api": 8,
+  "screen": "any",
+  "exec": "phonekeys",
+  "category": "Tools",
+  "permissions": ["override-phone"]
+}

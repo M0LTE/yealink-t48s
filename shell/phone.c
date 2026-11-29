@@ -1448,6 +1448,15 @@ void phone_dial_from(int acct)
     changed();
 }
 
+/* The handset moved while an app has it (override-phone): noted, nothing else */
+void phone_hook_quiet(int off_hook)
+{
+    P.hook_off = off_hook;
+    logmsg("phone: handset %s, the app has it", off_hook ? "lifted" : "down");
+}
+
+int phone_hook_off(void) { return P.hook_off; }
+
 void phone_hook(int off_hook)
 {
     P.hook_off = off_hook;
@@ -2445,6 +2454,7 @@ const char *phone_state(const char *key)
         else if (!strcmp(key, "app.sound")) v = a->app_sound;
         else if (!strcmp(key, "mic")) v = a->mic;
         else if (!strcmp(key, "mic.live")) v = a->mic_live;
+        else if (!strcmp(key, "approute")) return a->approute < T48AC_ROUTE_COUNT ? route_names[a->approute] : "?";
         else if (!strncmp(key, "vol.", 4)) {
             for (int i = 1; i < T48AC_VOL_COUNT; i++)
                 if (!strcmp(key + 4, vol_keys[i])) v = i == T48AC_VOL_APP ? a->vol_app : a->vol[i];
