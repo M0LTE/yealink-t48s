@@ -8,7 +8,7 @@ Reading works (2026-11-23). Our kernel finds the chip, sees no bad blocks, and r
 
 The error correction matches U-Boot's and Yealink's once set to their values, which are not mainline's defaults. The code is a standard one and is now reproduced in software, so dumps and future images can be checked on a PC.
 
-One thing is not proven: correcting a real bit error. The flash has none (zero corrected under either kernel), so that path has never run.
+Correcting a real bit error has now run too (2026-11-29). A second T48S has one worn bit in `app`: block 131, page 58, data byte 1744 reads `34` raw and `24` corrected, the same on every read, and the backup's check that recomputes every error-correction byte from the copy finds it identical. Tom's flash has none.
 
 ## The chip and how it is used
 

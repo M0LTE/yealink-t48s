@@ -48,14 +48,19 @@ name() { case "${1##*/mtd}" in 0) echo ubl 0 131072;; 1) echo uboot 131072 10485
   6) echo smrfs 6946816 15728640;; 7|14) echo kernel 22675456 2621440;; 8) echo rfs 25296896 15728640;;
   10|15) echo app 41025536 78512128;; 11) echo cfg 119537664 4194304;; 12) echo data 123731968 10485760;; esac; }
 EOS
+    # T48_TEST_FLASH="PART BAD READERRORS CORRECTED FAILED": that partition reads with
+    # those counts in its summary, as worn flash would (the bytes are the file's either way)
     cat > "$T/bin/nandread" <<EOS
 #!/bin/sh
 . "$T/bin/names"
 for a in "\$@"; do last=\$a; done
 set -- \$1 \$(name "\$last")
-if [ "\$1" = -b ]; then echo "0 bad blocks" >&2; exit 0; fi
+f="0 0 0 0"; [ "\${T48_TEST_FLASH%% *}" = "\$2" ] && f=\${T48_TEST_FLASH#* }
+set -- "\$@" \$f
+if [ "\$1" = -b ]; then echo "\$5 bad blocks" >&2; exit 0; fi
 dd if="$T/chip" bs=2112 skip=\$((\$3 / 2048)) count=\$((\$4 / 2048)) 2>/dev/null
-echo "\$((\$4 / 2048)) pages, 0 bad blocks, 0 read errors" >&2
+echo "\$((\$4 / 2048)) pages, \$5 bad blocks, \$6 read errors" >&2
+echo "kernel ECC during this dump: \$7 bit errors corrected, \$8 failed" >&2
 EOS
     cat > "$T/bin/nandrestore" <<EOS
 #!/bin/sh
@@ -111,6 +116,7 @@ EOS
         sed -n 's/^step \([0-9]*\) .*/\1/p' "$T/out" | sort -n -c &&
         pass "backup: progress in MB copied and checked, $(grep -c '^step' "$T/out") steps, never backwards" || { grep '^step' "$T/out" | tail -n 5; fail "backup progress"; }
     ( cd "$T/stick/t48s-backup" && sha256sum -c --quiet SHA256SUMS ) && [ "$(sum "$T/chip")" = "$S0" ] && pass "backup: checksums right, flash untouched" || fail "backup checksums"
+    grep -qx "bits put right by error correction while copying: none" "$T/stick/t48s-backup/MANIFEST" && pass "backup: the MANIFEST says no bit needed error correction" || fail "MANIFEST error correction line"
     run backup && last | grep -qx "done Backup already on the stick" && pass "a second backup keeps the first" || fail "second backup"
     # a backup that has rotted on the stick
     f=$T/stick/t48s-backup/mtd10-app.dataoob
@@ -183,6 +189,28 @@ open(sys.argv[1], 'wb').write(d)" "$T/stick/install/T48S-kernel.uimg"
     for p in $order; do cmp -s "$T/stick/t48s-backup/$p.dataoob" "$BACKUP/$p.dataoob" || fail "backup of $p differs (no meter)"; done
     pass "backup without t48-meter: the same twelve files"
     mv "$T/t48-meter" "$T/bin/t48-meter"
+    # worn flash: a bit error correction fixed is counted, not refused (a second T48S has one in app)
+    rm -rf "$T/stick/t48s-backup"
+    export T48_TEST_FLASH="app 0 0 1 0"
+    run backup && last | grep -qx "done Backup checked" || { cat "$T/out"; fail "backup with a corrected bit"; }
+    for p in $order; do cmp -s "$T/stick/t48s-backup/$p.dataoob" "$BACKUP/$p.dataoob" || fail "backup of $p differs (corrected bit)"; done
+    grep -qx "bits put right by error correction while copying: app: 1" "$T/stick/t48s-backup/MANIFEST" &&
+        grep -q "1 bit errors corrected, 0 failed" "$T/stick/t48s-backup/mtd10-app.log" &&
+        pass "a bit error correction fixed: the backup is checked, and the MANIFEST and app's log count it" || { cat "$T/stick/t48s-backup/MANIFEST"; fail "corrected bit not counted"; }
+    # anything worse still stops it, says which, and leaves that partition's log on the stick
+    rm -rf "$T/stick/t48s-backup" "$T/stick/t48s-backup.part"*
+    for c in "app 1 0 0 0|Flash has a bad block in app|1 bad blocks" "app 0 1 0 0|Flash read error in app|1 read errors" \
+             "app 0 0 3 1|Uncorrectable flash error in app|3 bit errors corrected, 1 failed" \
+             "cfg 0 0 0 2|Uncorrectable flash error in cfg|0 bit errors corrected, 2 failed"; do
+        export T48_TEST_FLASH="${c%%|*}"; r=${c#*|}; msg=${r%%|*}; inlog=${r#*|}; part=${T48_TEST_FLASH%% *}
+        refused backup "$msg" "worn flash ($T48_TEST_FLASH): the backup stops with \"$msg\", nothing written" "$S0"
+        grep -q "$inlog" "$T/stick/t48s-backup/"mtd*-$part.log || fail "the $part log is not on the stick after \"$msg\""
+        [ ! -e "$T/stick/t48s-backup/VERIFIED" ] || fail "a backup that stopped is marked checked"
+        rm -rf "$T/stick/t48s-backup"
+    done
+    pass "each stopped backup leaves the partition's log on the stick, and no VERIFIED"
+    unset T48_TEST_FLASH
+    mv "$T/first-backup" "$T/stick/t48s-backup"
     # the end: the stick is let go, the restart waits until it is out, and the
     # watchdog's feeder is stopped before the reset asks for the watchdog
     mkdir -p "$T/sys/sda"

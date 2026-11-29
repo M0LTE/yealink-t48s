@@ -146,6 +146,7 @@ Restore needs this phone's own backup. Without the `t48s-backup` folder (`t46s-b
 | `Phone model not known` | The phone did not say which model it is, or a kernel for the other model was started. Use the stick for this model |
 | `Kernel file is not for this phone` | The `install` folder is from the other model's zip. Unpack this model's zip again |
 | `Bad block in kernel or app. Not supported yet` | This phone's flash has a worn block where the firmware goes. It cannot be installed yet |
+| Back up: `Flash has a bad block in NAME`, `Uncorrectable flash error in NAME` or `Flash read error in NAME` | Nothing is written. The backup cannot be trusted, so there is no install. Report it on issue [#10](https://github.com/M0LTE/yealink-t48s/issues/10) with the `.log` file of that partition from `t48s-backup` on the stick. A single worn bit that error correction fixes does not stop it; the `MANIFEST` lists any |
 | `Kernel not written. Do not restart` | Choose Install (or Restore) again before anything else. A phone restarted now stops at the logo; the stick start still works and repeats the step |
 | The logo, and nothing more, after an install | Start from the stick and Install again, or Restore |
 | Settings were reset after trying it | The stick was in the phone at the next ordinary start. Yealink's firmware did that; the backup, if one was taken, has the old settings |

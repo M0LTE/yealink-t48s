@@ -39,15 +39,16 @@ sh tools/test-usbmount.sh        # USB sticks, on folders
 sh tools/test-link.sh            # cable back: DHCP and baresip, on files
 sh tools/test-pack.sh            # the SDK's packer
 sh tools/test-layout.sh          # the flash driver's layout check and kernel-model rule
+sh tools/test-ethaddr.sh         # the Ethernet driver's MAC address from U-Boot's environment
 tools/test-userenv.sh; tools/test-bootmode.sh; tools/test-live.sh
 tools/test-owner.sh bytes SET BACKUP     # the on-phone installer on a flash in a file
 ```
 
-The first seven are what CI runs. Real calls (baresip, the audio service, a Kamailio on loopback) run in the `sip/Dockerfile` container: `sip/test/phone-test.sh`, and `ARM=1` for the ARM builds under qemu-arm ([docs/phone.md](docs/phone.md#testing)).
+The first eight are what CI runs. Real calls (baresip, the audio service, a Kamailio on loopback) run in the `sip/Dockerfile` container: `sip/test/phone-test.sh`, and `ARM=1` for the ARM builds under qemu-arm ([docs/phone.md](docs/phone.md#testing)).
 
 **The simulator** is the shell itself with the screen in memory. `t48-sim --apps DIR --script FILE` runs a script of keys, touches and checks; `shot FILE` in a script saves a picture; `--model t46s` is the small screen. Commands: [docs/shell.md](docs/shell.md#the-simulator). Pictures of all three themes: `docs/design/render.sh` and `docs/design/web.sh` ([docs/design/README.md](docs/design/README.md)).
 
-**A whole build** is in [docs/developing.md](docs/developing.md#build); CI ([.github/workflows/build.yml](.github/workflows/build.yml)) is the exact recipe. A run started by hand in your fork builds the stick and the SDK.
+**A whole build** is in [docs/developing.md](docs/developing.md#build); CI ([.github/workflows/build.yml](.github/workflows/build.yml)) is the exact recipe. A run started by hand in your fork builds the stick and the SDK. Releasing, and the testing and stable channels: [docs/releasing.md](docs/releasing.md).
 
 ## Trying a build on a phone
 

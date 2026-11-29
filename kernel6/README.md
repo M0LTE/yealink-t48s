@@ -82,7 +82,7 @@ The same machine has the phone's kind of LCD controller, so its device tree carr
 | Backlight | `drivers/t48s_backlight.c` | yes, by reading the register back |
 | Keypad, hook switch | `drivers/t48s_keypad.c` | found running; test presses reach the shell; no real key pressed yet. From cold: its test hook (2026-11-24) |
 | Touchscreen | `drivers/t48s_touch.c` | the chip answers; a test touch opens Settings; no finger yet. From cold: switches its own SPI clock on (2026-11-24) |
-| Ethernet | `drivers/t48s_eth.c`, bound from the device tree | yes: DHCP, SSH, a 138 MB transfer. From cold: sets the whole switch up itself (2026-11-24) |
+| Ethernet | `drivers/t48s_eth.c`, bound from the device tree | yes: DHCP, SSH, a 138 MB transfer. From cold: sets the whole switch up itself (2026-11-24). The phone's own MAC address from `ethaddr` in U-Boot's environment, read once the flash driver is up (`drivers/t48s_eth_mac.h`, `tools/test-ethaddr.sh`); the fixed one only if that fails, with the reason in the log (2026-11-29) |
 | Audio | `drivers/t48s_audio.c`, bound from the device tree | recording yes (16000.9 frames/s, no errors); playback not tried. From cold: starts the audio block itself (2026-11-24) |
 | Flash | `drivers/t48s_nand.c`: reads everything, writes only `/data`'s range; UBI and UBIFS | yes: see [Flash](#flash) |
 | U-Boot's BOOTMODE flag | `kernel/drivers/t48s_bootmode.c`, the same file as under 3.6 | reads `none`, as it should after a kexec start; a live start not tried |

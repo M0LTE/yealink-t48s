@@ -33,6 +33,9 @@ config T48S_TOUCH
 config T48S_ETH
 	bool "T48S Ethernet (CPU port of the on-chip switch)"
 	depends on NETDEVICES && ETHERNET
+	help
+	  Takes the phone's MAC address from U-Boot's environment (ethaddr in
+	  the env partition) when the flash driver is built in.
 
 config T48S_AUDIO
 	bool "T48S audio (BCM11188 APM codecs, ALSA)"

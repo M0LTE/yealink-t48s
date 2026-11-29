@@ -61,7 +61,7 @@ The socket is the SoC's USB controller 1: a standard EHCI whose registers start 
 
 `t48-install backup`, about 3 minutes on Tom's phone, 138 MB. The page shows `Copying, 52 of 138 MB` for step 1 and `Checking, 52 of 138 MB` for steps 2 to 4:
 
-1. Each of the twelve partitions is read with its spare bytes (`nandread -o`) straight onto the stick, and its SHA-256 taken on the way. A bad block or a read error stops it.
+1. Each of the twelve partitions is read with its spare bytes (`nandread -o`) straight onto the stick, and its SHA-256 taken on the way. A bad block, a read error or a bit the error correction cannot fix stops it, and the page says which; the partition's `nandread` summary is on the stick either way. Bits the error correction did fix are counted, in that summary and in the `MANIFEST`, and do not stop it: what was read is what was written, which step 4 proves for every page.
 2. The page cache is dropped and each file read back from the stick: same SHA-256.
 3. Each partition is read from the flash a second time: same SHA-256.
 4. `nandrestore -n` recomputes every error-correction byte of each file: a restore would write exactly these bytes.
