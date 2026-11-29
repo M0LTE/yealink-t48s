@@ -363,6 +363,31 @@ int t48_sound_playing(void);                      /* 1: heard now. 0: held by a 
 unsigned t48_sound_dry(void);                     /* times the queue ran empty while playing: a count of gaps, and of sounds that ended */
 int t48_sound_rate(void);                         /* 16000 */
 
+/* ---------- microphone (level 7) ----------
+ *
+ * For an app whose manifest has the "audio-in" permission. The same format as
+ * sound: 16000 samples a second, one channel, signed 16-bit, from the
+ * microphone in the phone's base. Samples come through memory shared with the
+ * audio service.
+ *
+ *     if (t48_mic_open() == 0) n = t48_mic_read(samples, 320);
+ *
+ * The microphone is on from t48_mic_open() to t48_mic_close(), while the app
+ * is in front: off the screen nothing arrives, and it starts again by itself
+ * on return. A call pauses the app. In the simulator without an audio service
+ * nothing arrives. */
+int t48_mic_open(void);                           /* 0, or -1: no microphone for this app (no permission, or an older shell) */
+void t48_mic_close(void);
+/* Up to max samples that have arrived, without waiting. Returns how many (0:
+ * none yet), or -1 if the microphone is not open. */
+int t48_mic_read(int16_t *samples, int max);
+int t48_mic_available(void);                      /* how many t48_mic_read would give now */
+/* Wait until n samples have arrived or timeout_ms has passed. Returns how many there are. */
+int t48_mic_wait(int n, int timeout_ms);
+int t48_mic_live(void);                           /* 1: the microphone is heard now. 0: off, held, or no audio service */
+unsigned t48_mic_lost(void);                      /* samples lost to reading too slowly, since t48_mic_open */
+int t48_mic_rate(void);                           /* 16000 */
+
 /* ---------- lamps (level 5) ----------
  *
  * For an app whose manifest has the "lamps" permission, while it is in front:

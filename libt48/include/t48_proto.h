@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * The T48 app protocol, API level 6: what goes over the socket between the
+ * The T48 app protocol, API level 7: what goes over the socket between the
  * shell and an app. The written description is docs/app-protocol.md; this
  * header is the same thing for C programs.
  *
@@ -19,8 +19,9 @@
  * 4 added sound (the sound ring); nothing on the socket changed.
  * 5 added the lamps (LAMPS, LAMP_PATTERN), for an app with the "lamps" permission.
  * 6 added screens of other sizes: HELLO's flags, and the screen's own size for an
- * app whose manifest says "screen": "any". An older app takes the HELLO it knows. */
-#define T48_API_LEVEL 6
+ * app whose manifest says "screen": "any". An older app takes the HELLO it knows.
+ * 7 added the microphone (the mic ring, MIC), for an app with the "audio-in" permission. */
+#define T48_API_LEVEL 7
 
 /* The shell starts the app with these in its environment. */
 #define T48_ENV_SOCKET "T48_SOCKET_FD"   /* number of the socket file descriptor */
@@ -31,6 +32,8 @@
 #define T48_ENV_FLIP "T48_FLIP_FD"       /* level 3: number of the flip buffers' descriptor (struct t48_msg_flipinfo) */
 #define T48_ENV_SOUND "T48_SOUND_FD"     /* level 4: number of the sound ring's descriptor (struct t48_sound_ring);
                                           * only for an app whose manifest has the "audio-out" permission */
+#define T48_ENV_MIC "T48_MIC_FD"         /* level 7: number of the microphone ring's descriptor (struct t48_mic_ring);
+                                          * only for an app whose manifest has the "audio-in" permission */
 
 struct t48_msg_hdr {
     uint16_t type;
@@ -58,6 +61,8 @@ struct t48_msg_hdr {
 #define T48_MSG_FLIP 0x85    /* level 3: struct t48_msg_flip: show this flip buffer at the next refresh */
 #define T48_MSG_LAMPS 0x86         /* level 5: struct t48_msg_lamps: these lamps to these levels now, those back to the phone */
 #define T48_MSG_LAMP_PATTERN 0x87  /* level 5: struct t48_msg_lamp_pattern, then its keys: the shell fades these lamps by itself */
+
+#define T48_MSG_MIC 0x88           /* level 7: struct t48_msg_mic: start or stop the microphone */
 
 #define T48_FORMAT_XRGB8888 0  /* one 32-bit word per pixel, 0x00RRGGBB */
 
@@ -261,6 +266,41 @@ struct t48_sound_ring {
     /* the app's */
     uint32_t wr;          /* samples written */
     uint32_t waiting;     /* not 0: wake me when rd moves */
+};
+
+/* Microphone (level 7), for an app whose manifest has the "audio-in"
+ * permission. T48_ENV_MIC names a descriptor to map shared and writable: this
+ * header, then at `data` a ring of `frames` samples, signed 16-bit, one
+ * channel, `rate` a second. The app asks with MIC; while it is on and the app
+ * is in front, the audio service writes 20 ms at a time and then moves `wr`.
+ * It never waits for the app and reads nothing back but `waiting`: where the
+ * app has read to is the app's own business, and one that falls more than
+ * `frames` behind has lost the oldest. `wr` counts samples and wraps at 2^32;
+ * sample k is at data[k % frames].
+ *
+ * To wait for samples: set `waiting` to 1 and sleep in futex(FUTEX_WAIT) on
+ * `wr` with a timeout. The service wakes it after each write. */
+#define T48_MIC_MAGIC 0x4d383454u     /* "T48M" */
+#define T48_MIC_RATE 16000
+#define T48_MIC_OFF 0         /* nothing is written: not asked for, off the screen, or no audio service */
+#define T48_MIC_ON 1          /* the microphone is being written */
+#define T48_MIC_HELD 2        /* silence is written at the same rate: a call is ringing or up */
+
+struct t48_mic_ring {
+    uint32_t magic;       /* T48_MIC_MAGIC */
+    uint32_t rate;        /* samples a second: 16000 */
+    uint32_t frames;      /* samples the ring holds: a power of two */
+    uint32_t data;        /* where the samples start, in bytes from the start of the file */
+    /* the audio service's */
+    uint32_t wr;          /* samples written */
+    uint32_t state;       /* T48_MIC_* */
+    /* the app's */
+    uint32_t waiting;     /* not 0: wake me when wr moves */
+};
+
+struct t48_msg_mic {
+    uint8_t on;           /* 1: start, 0: stop */
+    uint8_t pad[3];
 };
 
 struct t48_msg_rect {
