@@ -47,6 +47,9 @@
 #include <linux/rtnetlink.h>
 #include <linux/delay.h>
 #include <linux/moduleparam.h>
+#include <linux/slab.h>
+#include <linux/mtd/mtd.h>
+#include "t48s_eth_mac.h"
 
 #define DRV_NAME	"t48s_eth"
 
@@ -221,7 +224,15 @@ struct t48s_eth {
 	int arl_bin;			/* where our address sits in its bucket, -1 = not written */
 };
 
+/*
+ * The phone's own address is in U-Boot's environment (ethaddr, see
+ * t48s_eth_uboot_mac below), which can only be read once the flash driver is
+ * up. Until then, and on a phone whose environment cannot be read, the
+ * interface has this one: the address of the T48S the driver was written on.
+ * It is the same on every phone, so two phones on one network fight over it.
+ */
 static u8 t48s_mac[ETH_ALEN] = { 0x80, 0x5e, 0xc0, 0x03, 0x1c, 0x05 };
+static bool t48s_mac_from_dt;	/* the device tree named an address: keep it */
 
 /* debugging: echo N > /sys/module/t48s_eth/parameters/dump prints the next N frames */
 static int dump;
@@ -1011,6 +1022,8 @@ static int t48s_eth_probe(struct platform_device *pdev)
 	/* "local-mac-address" in the device tree if there is one, else the built-in address */
 	if (device_get_ethdev_address(d, dev))
 		eth_hw_addr_set(dev, t48s_mac);
+	else
+		t48s_mac_from_dt = true;
 	dev->netdev_ops = &t48s_ops;
 	dev->watchdog_timeo = 2 * HZ;
 	netif_napi_add_weight(dev, &p->napi, t48s_poll, 16);
@@ -1037,4 +1050,85 @@ static struct platform_driver t48s_eth_driver = {
 	},
 };
 builtin_platform_driver(t48s_eth_driver);
+
+/*
+ * The phone's own MAC address, from U-Boot's environment (t48s_eth_mac.h says
+ * where and why). The flash driver registers the partitions when it probes, so
+ * this runs after every built-in driver has (late_initcall), and before
+ * userspace can bring the interface up. Without the flash driver (NAND=0), or
+ * with an environment that does not read, has a wrong CRC or no usable
+ * ethaddr, the interface keeps the fixed address and the log says why.
+ */
+static int t48s_eth_uboot_mac(u8 *mac, const char **why)
+{
+#if IS_BUILTIN(CONFIG_MTD)
+	struct mtd_info *mtd;
+	size_t got = 0;
+	u8 *env;
+	int err;
+
+	*why = "no env partition";
+	mtd = get_mtd_device_nm("env");
+	if (IS_ERR(mtd))
+		return PTR_ERR(mtd);
+	env = kmalloc(T48S_ETHENV_LEN, GFP_KERNEL);
+	if (!env) {
+		put_mtd_device(mtd);
+		return -ENOMEM;
+	}
+	*why = "env does not read";
+	if (mtd_block_isbad(mtd, 0))
+		err = -EIO;
+	else
+		err = mtd_read(mtd, 0, T48S_ETHENV_LEN, &got, env);
+	put_mtd_device(mtd);
+	if (mtd_is_bitflip(err))
+		err = 0;
+	if (!err) {
+		err = t48s_ethenv_mac(env, got, mac);
+		*why = t48s_ethenv_why[err];
+		err = err ? -EINVAL : 0;
+	}
+	kfree(env);
+	return err;
+#else
+	*why = "no flash driver";
+	return -ENODEV;
+#endif
+}
+
+static int __init t48s_eth_mac_init(void)
+{
+	struct t48s_eth *p = the_eth;
+	const char *why;
+	u8 mac[ETH_ALEN];
+	int err;
+
+	if (!p || t48s_mac_from_dt)
+		return 0;
+	err = t48s_eth_uboot_mac(mac, &why);
+	if (err) {
+		netdev_warn(p->dev, "no MAC address from U-Boot's environment (%s): keeping %pM, the same on every phone\n",
+			    why, p->dev->dev_addr);
+		return 0;
+	}
+	/* nothing has brought the interface up yet; if something has, the
+	 * switch's address table holds the old address, so leave it */
+	rtnl_lock();
+	if (netif_running(p->dev)) {
+		err = -EBUSY;
+	} else {
+		eth_hw_addr_set(p->dev, mac);
+		call_netdevice_notifiers(NETDEV_CHANGEADDR, p->dev);
+	}
+	rtnl_unlock();
+	if (err)
+		netdev_warn(p->dev, "already up: keeping %pM, not U-Boot's %pM\n",
+			    p->dev->dev_addr, mac);
+	else
+		netdev_info(p->dev, "MAC %pM, from U-Boot's environment\n", p->dev->dev_addr);
+	return 0;
+}
+late_initcall(t48s_eth_mac_init);
+
 MODULE_LICENSE("GPL");
