@@ -69,8 +69,12 @@ static int try_connect(const char *path)
 
 static void around_the_shell(void)
 {
-    /* only on the phone: on a PC these are the PC's, or not there */
-    if (access("/run/t48-audiod", F_OK) != 0 && access("/dev/snd/pcmC0D0c", F_OK) != 0) {
+    /* only on the phone, which its device tree names: a PC may have a sound card
+     * of its own that the test's user can open */
+    char model[64] = "";
+    FILE *f = fopen("/proc/device-tree/model", "r");
+    if (f) { if (!fgets(model, sizeof model, f)) model[0] = 0; fclose(f); }
+    if (strncmp(model, "Yealink", 7) != 0) {
         fprintf(stderr, "sneaky: not on a phone: the sound card and the audio service's sockets not tried\n");
         return;
     }
