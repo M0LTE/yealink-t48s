@@ -13,7 +13,7 @@ make CC=$HOME/src-build/t48s/bin/armcc O=build-arm # the phone
 
 **Microphone.** `t48_mic_open()` and `t48_mic_read()` hear the phone's base microphone at 16 kHz mono, on hook, for an app with the `audio-in` permission (API level 7). [`examples/mic`](examples/mic) is a level meter. The simulator hears nothing unless it is given an audio service with `--audio`.
 
-**Phone keys.** An app with the `override-phone` permission gets the handset (`T48_KEY_HOOK`: down lifted, up put down) and the Speaker, Headset and Mute keys while it is in front, in place of starting a call, and `t48_audio_route()` moves its sound and microphone to the handset or headset (API level 8). `t48_phone_keys()` says whether it has them. A ringing call pauses the app and takes them back.
+**Phone keys.** An app with the `override-phone` permission gets the handset (`T48_KEY_HOOK`: down lifted, up put down) and every phone key but the volume keys while it is in front, in place of starting a call, and `t48_audio_route()` moves its sound and microphone to the handset or headset (API level 8). `t48_phone_keys()` says whether it has them. A call does not pause it: after `t48_calls_take(1)` it gets `T48_EV_CALL` and answers (`t48_call_answer()`), rejects (`t48_call_reject()`, busy) or rings (`t48_call_ring()`); an app that has not called it has calls rejected busy while it is in front.
 
 **Lamps.** `t48_lamp()` sets one of the four lamps to a level, `t48_lamp_pattern()` hands the shell a fade to run, for an app with the `lamps` permission. [`examples/lamps`](examples/lamps) tries each.
 
