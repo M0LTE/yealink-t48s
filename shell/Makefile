@@ -48,10 +48,13 @@ $(O)/apps: $(LIB) tests/crasher.c tests/crasher.json
 # tests' launcher stays as it was: the flipping test, an app that speaks the protocol as level 2 did, the one that
 # plays notes, the one that sets the lamps (and the same again without the permission to), and the flipping test
 # again as an app that takes any size of screen (tests/small/04-apps.script)
-$(O)/extra: $(LIB) tests/level2.c tests/level2.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/*)
+$(O)/extra: $(LIB) tests/level2.c tests/level2.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/*)
 	rm -rf $@ && mkdir -p $@/level2
 	cp -r ../libt48/$(O)/examples/fliptest $@/fliptest
 	cp -r ../libt48/$(O)/examples/tones $@/tones
+	cp -r ../libt48/$(O)/examples/mic $@/mic
+	cp -r ../libt48/$(O)/examples/mic $@/nomic
+	sed -i -e 's/"id": "mic"/"id": "nomic"/' -e 's/"name": "Microphone"/"name": "No microphone"/' -e 's/\["audio-in"\]/[]/' $@/nomic/manifest.json
 	cp -r ../libt48/$(O)/examples/lamps $@/lamps
 	cp -r ../libt48/$(O)/examples/lamps $@/nolamps
 	sed -i -e 's/"id": "lamps"/"id": "nolamps"/' -e 's/"name": "Lamps"/"name": "No lamps"/' -e 's/\["lamps"\]/[]/' $@/nolamps/manifest.json
@@ -108,6 +111,7 @@ check: all $(O)/apps $(O)/extra $(O)/feeds $(O)/test_dialplan $(O)/test_certs $(
 		kill $$fake; cat sim.log; [ $$r = 0 ] || exit 1; done
 	sh tests/feeds-trust.sh $(O)
 	sh tests/sound/sound-test.sh $(O)
+	sh tests/sound/mic-test.sh $(O)
 	@echo "all simulator tests passed"
 
 # the same against the real feed on the internet: installs hello, links and

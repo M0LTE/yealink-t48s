@@ -114,8 +114,15 @@ int main(void)
 		for (k = 0, ok = 0; k < 25; k++)
 			ok += engine_appmic_frame(&e, mic, out);
 		CHECK(ok == 0);
-		/* then the microphone, with the DC taken off and the tone kept */
-		for (k = 0; k < 100; k++)
+		/* then the microphone, with the DC already off in the first frame heard */
+		CHECK(engine_appmic_frame(&e, mic, out));
+		{
+			long s = 0;
+			for (i = 0; i < FRAME; i++)
+				s += out[i];
+			CHECK_RANGE((double)s / FRAME, -1500, 1500);
+		}
+		for (k = 0, ok = 0; k < 100; k++)
 			ok += engine_appmic_frame(&e, mic, out);
 		CHECK(ok == 100);
 		CHECK_RANGE(tone_amp(out, FRAME, 1000), 7600, 8400);

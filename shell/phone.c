@@ -2443,6 +2443,8 @@ const char *phone_state(const char *key)
         else if (!strcmp(key, "call")) v = a->call;
         else if (!strcmp(key, "app")) v = a->app;
         else if (!strcmp(key, "app.sound")) v = a->app_sound;
+        else if (!strcmp(key, "mic")) v = a->mic;
+        else if (!strcmp(key, "mic.live")) v = a->mic_live;
         else if (!strncmp(key, "vol.", 4)) {
             for (int i = 1; i < T48AC_VOL_COUNT; i++)
                 if (!strcmp(key + 4, vol_keys[i])) v = i == T48AC_VOL_APP ? a->vol_app : a->vol[i];

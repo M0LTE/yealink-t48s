@@ -160,15 +160,14 @@ int engine_appmic_frame(struct engine *e, const int16_t *mic_in, int16_t *out)
 {
 	if (!e->appmic)
 		return 0;
+	/* the DC filter learns all the time, so the offset is gone by the first frame the app hears */
+	memcpy(out, mic_in, FRAME * sizeof(int16_t));
+	dsp_dcblock(&e->appmic_dc, out, FRAME);
 	if (e->appmic_settle > 0) {
 		e->appmic_settle--;
 		return 0;
 	}
-	if (engine_appmic_held(e))
-		return 0;
-	memcpy(out, mic_in, FRAME * sizeof(int16_t));
-	dsp_dcblock(&e->appmic_dc, out, FRAME);
-	return 1;
+	return !engine_appmic_held(e);
 }
 
 void engine_key(struct engine *e, int key)
