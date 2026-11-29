@@ -10,6 +10,7 @@ Where to read, by what you want to change. The owner's guide is [guide.md](guide
 | Starting from a stick or TFTP, U-Boot's checks, the BOOTMODE flag | [live-image.md](live-image.md) |
 | The on-phone installer, USB, its test plan | [installer.md](installer.md) |
 | What an install writes, slots, updates, fallback | [install.md](install.md) |
+| Releasing: the testing and stable channels | [releasing.md](releasing.md) |
 | The flash: layout, what the driver will and will not write | [flash.md](flash.md), [nand.md](nand.md) |
 | Backing up from a PC, and the way back | [backup.md](backup.md) |
 | The screen: shell, launcher, apps, the simulator | [shell.md](shell.md), [app-protocol.md](app-protocol.md) |

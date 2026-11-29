@@ -47,7 +47,7 @@ The first seven are what CI runs. Real calls (baresip, the audio service, a Kama
 
 **The simulator** is the shell itself with the screen in memory. `t48-sim --apps DIR --script FILE` runs a script of keys, touches and checks; `shot FILE` in a script saves a picture; `--model t46s` is the small screen. Commands: [docs/shell.md](docs/shell.md#the-simulator). Pictures of all three themes: `docs/design/render.sh` and `docs/design/web.sh` ([docs/design/README.md](docs/design/README.md)).
 
-**A whole build** is in [docs/developing.md](docs/developing.md#build); CI ([.github/workflows/build.yml](.github/workflows/build.yml)) is the exact recipe. A run started by hand in your fork builds the stick and the SDK.
+**A whole build** is in [docs/developing.md](docs/developing.md#build); CI ([.github/workflows/build.yml](.github/workflows/build.yml)) is the exact recipe. A run started by hand in your fork builds the stick and the SDK. Releasing, and the testing and stable channels: [docs/releasing.md](docs/releasing.md).
 
 ## Trying a build on a phone
 
