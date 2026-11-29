@@ -21,8 +21,9 @@
  * 6 added screens of other sizes: HELLO's flags, and the screen's own size for an
  * app whose manifest says "screen": "any". An older app takes the HELLO it knows.
  * 7 added the microphone (the mic ring, MIC), for an app with the "audio-in" permission.
- * 8 added the phone keys (HOOK, SPEAKER, HEADSET and MUTE as KEY) and ROUTE, for an
- * app with the "override-phone" permission. */
+ * 8 added the phone keys (HOOK, SPEAKER, HEADSET, MUTE, HOLD, TRANSFER, REDIAL and
+ * MESSAGE as KEY), ROUTE, and incoming calls shown by the app (CALLS, CALL,
+ * CALL_DO), for an app with the "override-phone" permission. */
 #define T48_API_LEVEL 8
 
 /* The shell starts the app with these in its environment. */
@@ -54,6 +55,7 @@ struct t48_msg_hdr {
 #define T48_MSG_THEME 9     /* level 2: struct t48_msg_theme; before START, and whenever the owner changes the look */
 #define T48_MSG_FLIPINFO 10 /* level 3: struct t48_msg_flipinfo; before START */
 #define T48_MSG_FLIPPED 11  /* level 3: struct t48_msg_flipped: the answer to FLIP */
+#define T48_MSG_CALL 12     /* level 8: struct t48_msg_call: a call is ringing, or has gone (to an app that sent CALLS 1) */
 
 /* app to shell */
 #define T48_MSG_READY 0x81   /* struct t48_msg_ready; the answer to START */
@@ -66,6 +68,8 @@ struct t48_msg_hdr {
 
 #define T48_MSG_MIC 0x88           /* level 7: struct t48_msg_mic: start or stop the microphone */
 #define T48_MSG_ROUTE 0x89         /* level 8: struct t48_msg_route: where the app is heard and hears from */
+#define T48_MSG_CALLS 0x8a         /* level 8: struct t48_msg_calls: the app shows incoming calls itself, or not */
+#define T48_MSG_CALL_DO 0x8b       /* level 8: struct t48_msg_call_do: answer or reject the ringing call, ring or not */
 
 #define T48_FORMAT_XRGB8888 0  /* one 32-bit word per pixel, 0x00RRGGBB */
 
@@ -307,14 +311,22 @@ struct t48_msg_mic {
     uint8_t pad[3];
 };
 
-/* The phone keys and routes (level 8), for an app whose manifest has the
- * "override-phone" permission. While it is in front, lifting the handset,
- * Speaker, Headset and Mute come to it as KEY (T48_KEY_HOOK and on, below)
- * instead of starting a call; Home, the volume keys and the other phone keys
- * stay the shell's. HOOK's press is the handset lifted and its release the
- * handset put down; after START and RESUME a lifted handset is sent as a
- * press. PAUSE means every phone key is up. A call ringing pauses the app and
- * takes the keys back, so lifting the handset answers it.
+/* The phone keys, routes and calls (level 8), for an app whose manifest has
+ * the "override-phone" permission. While it is in front, lifting the handset
+ * and the Speaker, Headset, Mute, Hold, Transfer, Redial and Message keys come
+ * to it as KEY (T48_KEY_HOOK and on, below) instead of starting a call; Home
+ * and the volume keys stay the shell's. HOOK's press is the handset lifted and
+ * its release the handset put down; after START and RESUME a lifted handset
+ * is sent as a press. PAUSE means every phone key is up.
+ *
+ * A call that comes in while it is in front does not pause it. An app that
+ * has sent CALLS 1 is sent CALL (ringing, with who) and decides: CALL_DO
+ * answers it (the phone then takes the screen for the call and the app is
+ * paused until it ends), rejects it (the caller hears busy), or sounds or
+ * silences the ringer, which is silent until asked. CALL (gone) says it
+ * stopped ringing: answered, rejected, or the caller gave up. Any other app
+ * with the permission has the call rejected for it: the caller hears busy,
+ * and the call list has it as missed.
  *
  * ROUTE says where the app's sound is played and its microphone heard while
  * no call is up: the loudspeaker and the base microphone (the default), the
@@ -326,6 +338,32 @@ struct t48_msg_mic {
 struct t48_msg_route {
     uint8_t route;        /* T48_ROUTE_* */
     uint8_t pad[3];
+};
+
+#define T48_CALL_GONE 0       /* CALL: no call is ringing (any more) */
+#define T48_CALL_RINGING 1    /* CALL: a call is ringing */
+
+struct t48_msg_call {
+    uint8_t state;        /* T48_CALL_* */
+    uint8_t pad[3];
+    char number[64];      /* who is calling, as the call list shows it; zero-terminated */
+    char name[64];        /* their name, from the contacts or the call; "" if none */
+};
+
+struct t48_msg_calls {
+    uint8_t on;           /* 1: this app shows incoming calls; 0 (the default): it does not */
+    uint8_t pad[3];
+};
+
+#define T48_CALL_ANSWER 1     /* CALL_DO: answer it, on `route` (T48_ROUTE_*) */
+#define T48_CALL_REJECT 2     /* CALL_DO: turn it away: the caller hears busy */
+#define T48_CALL_RING 3       /* CALL_DO: sound the ringer */
+#define T48_CALL_QUIET 4      /* CALL_DO: silence it again */
+
+struct t48_msg_call_do {
+    uint8_t act;          /* T48_CALL_ANSWER and on */
+    uint8_t route;        /* ANSWER: T48_ROUTE_* */
+    uint8_t pad[2];
 };
 
 struct t48_msg_rect {
@@ -349,6 +387,10 @@ struct t48_msg_rect {
 #define T48_KEY_SPEAKER 0x121  /* level 8, "override-phone": the Speaker key */
 #define T48_KEY_HEADSET 0x122  /* level 8, "override-phone": the Headset key */
 #define T48_KEY_MUTE 0x123     /* level 8, "override-phone": the Mute key */
+#define T48_KEY_HOLD 0x124     /* level 8, "override-phone": the Hold key */
+#define T48_KEY_TRANSFER 0x125 /* level 8, "override-phone": the Transfer key */
+#define T48_KEY_REDIAL 0x126   /* level 8, "override-phone": the Redial key */
+#define T48_KEY_MESSAGE 0x127  /* level 8, "override-phone": the Message key */
 
 #define T48_TOUCH_UP 0
 #define T48_TOUCH_DOWN 1

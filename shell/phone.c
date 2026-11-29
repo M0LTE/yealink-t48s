@@ -83,6 +83,8 @@ static struct {
     long long auto_at;         /* the dialler calls the number by itself at this time; 0: it will not */
     long long plus_at;         /* the 0 being held becomes + at this time; 0: none is held */
     int dnd;                   /* do not disturb */
+    int app_held;              /* the call ringing is shown by the app in front (override-phone, CALLS 1), not on our screen */
+    int app_lost;              /* the app left with it still ringing: the next tick puts it on our screen */
     int ringtone;              /* T48AC_RINGTONE_* of the call ringing now */
     int drop_next_out;         /* baresip is about to follow a forward we gave up on: hang that call up */
     char ring_file[300];       /* and its custom sound */
@@ -181,7 +183,7 @@ static void set_state(enum ph st)
     P.t_state = t48_now_ms();
     if (st != PH_DIAL) P.auto_at = 0;
     update_lamps();
-    shell_phone_screen(st != PH_IDLE);
+    shell_phone_screen(st != PH_IDLE && !P.app_held);
 }
 
 /* "sip:1002@example.com;transport=udp" as the owner would say it: "1002" */
@@ -537,6 +539,17 @@ static void finish(const char *text, const char *detail, int tone)
     int secs = P.c.answered ? (int)((t48_now_ms() - P.c.t_established) / 1000) : 0;
 
     log_call(&P.c);
+    if (P.app_held) {
+        /* a call the app was showing: it stopped ringing, and the app's screen stays */
+        logmsg("phone: %s (shown by the app)", text);
+        P.app_held = 0;
+        set_ring(0);
+        clear_call();
+        P.number[0] = 0;
+        set_state(PH_IDLE);
+        app_call_notify(0, NULL, NULL);
+        return;
+    }
     if (P.o_st) { promote(text); return; }
     if (P.joining) text = "Transferred";
     snprintf(P.ended, sizeof P.ended, "%s", text);
@@ -643,6 +656,65 @@ static void hang_up(void)
     else if (P.st == PH_OUTGOING) return;   /* baresip has not named the new call yet: a moment */
     if (P.st == PH_INCOMING) P.c.rejected = 1;
     finish(P.st == PH_INCOMING ? "Declined" : "Call ended", NULL, T48AC_TONE_OFF);
+}
+
+/* A call while the app in front has the phone (override-phone): it shows it
+ * itself and answers or rejects it (phone_app_call), and the ringer is silent
+ * until it asks. The phone's screen stays away. */
+static void incoming_for_app(const char *id, const char *peer, const char *name, int acct)
+{
+    char who[96];
+    clear_call();
+    snprintf(P.c.id, sizeof P.c.id, "%s", id);
+    uri_user(peer, who, sizeof who);
+    set_peer(&P.c, who, name);
+    P.c.acct = acct;
+    P.c.fwd_at = A[acct].fwd_noanswer[0] ? t48_now_ms() + A[acct].fwd_after * 1000LL : 0;
+    P.number[0] = 0;
+    P.ringtone = acct >= 0 && acct < MAX_ACCTS ? A[acct].ringtone : T48AC_RINGTONE_STANDARD;
+    P.app_held = 1;
+    set_state(PH_INCOMING);
+    logmsg("phone: call from %s, shown by the app", call_who(&P.c));
+    app_call_notify(1, P.c.peer, P.c.name);
+}
+
+/* The app's answer to the call it is showing */
+void phone_app_call(int act, int route)
+{
+    if (P.st != PH_INCOMING || !P.app_held) return;
+    switch (act) {
+    case T48_CALL_ANSWER:
+        logmsg("phone: the app answered");
+        P.app_held = 0;
+        app_call_notify(0, NULL, NULL);
+        shell_phone_screen(1);   /* the call takes the screen; the app is paused until it ends */
+        answer(route == T48_ROUTE_HEADSET ? T48AC_ROUTE_HEADSET
+               : route == T48_ROUTE_HANDSET || P.hook_off ? T48AC_ROUTE_HANDSET : T48AC_ROUTE_SPEAKER);
+        break;
+    case T48_CALL_REJECT: {
+        char arg[200];
+        logmsg("phone: the app turned it away: busy");
+        snprintf(arg, sizeof arg, "%s scode=486", P.c.id);
+        sipc_cmd("hangup", arg);
+        P.c.rejected = 1;
+        finish("Declined", NULL, T48AC_TONE_OFF);
+        break;
+    }
+    case T48_CALL_RING: ring_for(P.c.acct); break;
+    case T48_CALL_QUIET: set_ring(0); break;
+    }
+    changed();
+}
+
+/* The app left the front while showing a call that still rings: now it is
+ * the phone's, on the screen and ringing as any other */
+void phone_app_lost(void)
+{
+    if (!P.app_held) return;
+    P.app_held = 0;
+    /* not now: this is in the middle of the app being paused or let go, before
+     * the screen has moved on. The next tick takes the screen. */
+    if (P.st == PH_INCOMING) P.app_lost = 1;
 }
 
 static void incoming(const char *id, const char *peer, const char *name, int acct)
@@ -916,6 +988,16 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         } else if (P.dnd) {
             /* do not disturb: the caller is told we are not available, and we note that they tried */
             snprintf(arg, sizeof arg, "%s scode=480 reason=Unavailable", id);
+            sipc_cmd("hangup", arg);
+            history_add('m', who, contacts_name(who) ? contacts_name(who) : name, 0, acct);
+            update_lamps();
+            changed();
+        } else if (free_now && app_takes_calls()) {
+            incoming_for_app(id, peer, name, acct);
+        } else if (free_now && app_phone_keys()) {
+            /* the app in front has the phone and does not show calls: the caller hears busy */
+            logmsg("phone: call from %s turned away busy: the app in front has the phone", who);
+            snprintf(arg, sizeof arg, "%s scode=486", id);
             sipc_cmd("hangup", arg);
             history_add('m', who, contacts_name(who) ? contacts_name(who) : name, 0, acct);
             update_lamps();
@@ -1508,6 +1590,7 @@ int phone_timeout(long long now)
     if (!P.settled && (t < 0 || P.started + SETTLE_MS - now < t)) t = P.started + SETTLE_MS - now;
     if (P.st == PH_INCALL && (t < 0 || t > 250)) t = 250;   /* the call timer */
     if (P.st == PH_INCOMING && P.c.fwd_at && (t < 0 || P.c.fwd_at - now < t)) t = P.c.fwd_at - now;
+    if (P.app_lost) t = 0;
     if (P.o_st == O_WAITING && P.o.fwd_at && (t < 0 || P.o.fwd_at - now < t)) t = P.o.fwd_at - now;
     if (P.plus_at && (t < 0 || P.plus_at - now < t)) t = P.plus_at > now ? P.plus_at - now : 0;
     if (P.auto_at) {
@@ -1525,6 +1608,15 @@ void phone_tick(long long now)
     static long long shown_secs = -1;
 
     if (P.st == PH_ENDED && now >= P.t_state + P.ended_ms) go_idle();
+    if (P.app_lost) {
+        P.app_lost = 0;
+        if (P.st == PH_INCOMING && !P.app_held) {
+            logmsg("phone: the app has gone: the call rings here");
+            ring_for(P.c.acct);
+            shell_phone_screen(1);
+            changed();
+        }
+    }
     if (P.plus_at && now >= P.plus_at) plus_now();
     /* No answer forwarding */
     if (P.st == PH_INCOMING && P.c.fwd_at && now >= P.c.fwd_at && P.c.id[0]) forward_cur(A[P.c.acct].fwd_noanswer);

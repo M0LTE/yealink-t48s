@@ -72,6 +72,8 @@ $(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/phonekeys/phonekeys tests/phonekeys.c $(LIB)
 	cp tests/phonekeys.json $@/phonekeys/manifest.json
 	cp -r $@/phonekeys $@/nophonekeys
+	cp -r $@/phonekeys $@/phonekeysbusy
+	sed -i -e 's/"id": "phonekeys"/"id": "phonekeysbusy"/' -e 's/"name": "Phone keys"/"name": "Phone keys busy"/' -e 's/"default": "1"/"default": "0"/' $@/phonekeysbusy/manifest.json
 	sed -i -e 's/"id": "phonekeys"/"id": "nophonekeys"/' -e 's/"name": "Phone keys"/"name": "No phone keys"/' -e 's/\["override-phone"\]/[]/' $@/nophonekeys/manifest.json
 
 # feeds on disk for the app manager's tests

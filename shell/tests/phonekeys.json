@@ -2,10 +2,13 @@
   "id": "phonekeys",
   "name": "Phone keys",
   "version": "0.1.0",
-  "description": "Takes over the handset and the Speaker, Headset and Mute keys (a test)",
+  "description": "Takes over the handset and the phone keys, and shows incoming calls (a test)",
   "api": 8,
   "screen": "any",
   "exec": "phonekeys",
   "category": "Tools",
-  "permissions": ["override-phone"]
+  "permissions": ["override-phone"],
+  "settings": [
+    { "key": "calls", "label": "Show incoming calls (1 or 0)", "type": "number", "default": "1" }
+  ]
 }

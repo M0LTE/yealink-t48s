@@ -58,6 +58,7 @@ static struct {
     int phone;                /* 1: it may have the phone keys (level 8, the "override-phone" permission); 2: it sent ROUTE without, and the log says so */
     int route;                /* T48_ROUTE_* it asked for */
     int route_told;           /* what the audio service was last told: T48AC_ROUTE_*, -1: nothing since it (re)connected */
+    int calls;                /* it shows incoming calls itself (CALLS 1) */
     uint32_t *flip_map;       /* the flip buffers, where the shell copies them; NULL: the screen shows them itself */
     int flip_count;
     size_t flip_size;
@@ -155,6 +156,7 @@ int app_sound(void) { return app.state == APP_RUNNING && app.sound_fd >= 0; }
 static void mic_sync(void);
 static void route_sync(void);
 static void hook_tell(void);
+static void send_msg(int type, const void *payload, size_t len);
 
 /* Tell the audio service where the app is: in front (played), off the screen
  * (silent, at once), or gone. Only when that changes. */
@@ -192,12 +194,28 @@ int app_phone_keys(void)
  * changes. */
 static void route_sync(void)
 {
+    if (!app_phone_keys()) phone_app_lost();   /* a call it was showing becomes the phone's */
     int want = !app_phone_keys() ? T48AC_ROUTE_NONE
              : app.route == T48_ROUTE_HANDSET ? T48AC_ROUTE_HANDSET
              : app.route == T48_ROUTE_HEADSET ? T48AC_ROUTE_HEADSET : T48AC_ROUTE_NONE;
     if (want == app.route_told || !audioc_connected()) return;
     audioc_approute(want);
     app.route_told = want;
+}
+
+/* An incoming call while it has the phone keys: it shows it (CALLS 1), or the
+ * phone turns it away */
+int app_takes_calls(void) { return app_phone_keys() && app.calls; }
+
+void app_call_notify(int ringing, const char *number, const char *name)
+{
+    struct t48_msg_call c;
+    if (app.state == APP_NONE || app.api < 8) return;
+    memset(&c, 0, sizeof c);
+    c.state = ringing ? T48_CALL_RINGING : T48_CALL_GONE;
+    snprintf(c.number, sizeof c.number, "%s", number ? number : "");
+    snprintf(c.name, sizeof c.name, "%s", name ? name : "");
+    send_msg(T48_MSG_CALL, &c, sizeof c);
 }
 
 /* A handset already lifted when the app has the keys again is a press */
@@ -662,6 +680,15 @@ void app_readable(void)
                 app.route = mr.route;
                 route_sync();
             }
+        } else if (h.type == T48_MSG_CALLS && h.len >= sizeof(struct t48_msg_calls)) {
+            struct t48_msg_calls mc;
+            memcpy(&mc, p, sizeof mc);
+            if (app.phone == 1 && (mc.on != 0) != app.calls) logmsg("app %s %s incoming calls", app.id, mc.on ? "shows" : "does not show");
+            if (app.phone == 1) app.calls = mc.on != 0;
+        } else if (h.type == T48_MSG_CALL_DO && h.len >= sizeof(struct t48_msg_call_do)) {
+            struct t48_msg_call_do md;
+            memcpy(&md, p, sizeof md);
+            if (app_takes_calls()) phone_app_call(md.act, md.route);
         } else if (h.type == T48_MSG_PAUSED) {
             if (app.state == APP_PAUSING) freeze();
         }
