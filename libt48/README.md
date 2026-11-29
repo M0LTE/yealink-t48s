@@ -11,6 +11,8 @@ make CC=$HOME/src-build/t48s/bin/armcc O=build-arm # the phone
 
 **Sound.** `t48_sound_open()` and `t48_sound_write()` play 16 kHz mono through the phone's audio service, for an app with the `audio-out` permission; `t48_resample()` brings other rates and stereo to that. [`examples/tones`](examples/tones) is the smallest program that makes a sound. The simulator makes none and keeps the same time. `make check` tests the resampler and the queue.
 
+**Microphone.** `t48_mic_open()` and `t48_mic_read()` hear the phone's base microphone at 16 kHz mono, on hook, for an app with the `audio-in` permission (API level 7). [`examples/mic`](examples/mic) is a level meter. The simulator hears nothing unless it is given an audio service with `--audio`.
+
 **Lamps.** `t48_lamp()` sets one of the four lamps to a level, `t48_lamp_pattern()` hands the shell a fade to run, for an app with the `lamps` permission. [`examples/lamps`](examples/lamps) tries each.
 
 Run an app on a PC with the simulator: see [docs/shell.md](../docs/shell.md#the-simulator).

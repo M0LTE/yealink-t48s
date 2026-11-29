@@ -1,6 +1,6 @@
 # The app protocol
 
-API level 6. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
+API level 7. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
 
 ## What an app is given
 
@@ -15,6 +15,7 @@ The shell starts the app's program from inside the app's folder, as an unprivile
 | `T48_FONTS_FD` | level 2: number of an open file holding the shell's fonts (5 today), to map read-only. See [The theme](#the-theme) |
 | `T48_FLIP_FD` | level 3: number of an open file holding the flip buffers (6 today). See [Flipping](#flipping) |
 | `T48_SOUND_FD` | level 4, with the `audio-out` permission: number of an open file holding the sound ring (7 today). See [Sound](#sound) |
+| `T48_MIC_FD` | level 7, with the `audio-in` permission: number of an open file holding the microphone ring (8 today). See [Microphone](#microphone) |
 
 The app has no access to the framebuffer, the input devices or the sound hardware and does not need any.
 
@@ -66,6 +67,7 @@ App to shell:
 | 0x85 | FLIP | level 3: `u16 buffer, u16 0`. Show this flip buffer at the next refresh |
 | 0x86 | LAMPS | level 5: `u8 set, u8 release, u8 level[4]`. See [Lamps](#lamps) |
 | 0x87 | LAMP_PATTERN | level 5: `u8 mask, u8 flags, u16 count`, then `count` keys of `u16 ms, u8 level, u8 0` |
+| 0x88 | MIC | level 7: `u8 on, u8 0 x 3`. Start (1) or stop (0) the [microphone](#microphone) |
 
 Key codes: digits, `*` and `#` are their ASCII characters; up 0x100, down 0x101, left 0x102, right 0x103, OK 0x104, back 0x105. Level 3: the four soft keys of a phone that has them, left to right, 0x110 to 0x113.
 
@@ -128,6 +130,34 @@ u32 waiting     the app's: not 0 asks to be woken when rd moves
 With libt48: `t48_sound_open()`, then `t48_sound_write()` (waits for room) or `t48_sound_put()` and `t48_sound_free()` (never wait), `t48_sound_latency_us()`, `t48_sound_buffer()` for how much may wait (1024 samples unless told), `t48_sound_close()`. They do all of the above, the throwing away included, so an app need not look at `state`. `t48_resample()` turns 8000 to 96000 Hz, mono or stereo, into the ring's format in whole numbers: a mean when going down, a straight line going up. The smallest program that plays anything is [`libt48/examples/tones`](../libt48/examples/tones/tones.c).
 
 In the simulator there is no sound: writing keeps the right pace and the samples go nowhere. To hear or measure them, run `t48-audiod --spk out.wav` and give the simulator `--audio` with its control socket.
+
+## Microphone
+
+Level 7, for an app whose manifest has the `audio-in` permission. The phone's base microphone, in the format of [sound](#sound): 16000 samples a second, one channel, signed 16-bit. `T48_MIC_FD` is a ring in memory shared with the audio service ([audiod.md](audiod.md#an-apps-microphone)). Map all of it shared and writable.
+
+```
+u32 magic       0x4d383454 ("T48M")
+u32 rate        16000
+u32 frames      samples the ring holds: 8192
+u32 data        where the samples start, in bytes
+u32 wr          the service's: samples written
+u32 state       the service's: 0 off, 1 on, 2 held
+u32 waiting     the app's: not 0 asks to be woken when wr moves
+```
+
+- **To start:** send MIC 1. While the app is in front the service writes 320 samples every 20 ms at `data[wr % frames]` onwards and then adds 320 to `wr`, which counts up for ever and wraps at 2^32. MIC 0 stops it. A permission alone does not switch the microphone on.
+- **To read:** keep your own count of what you have read, and take what lies between it and `wr`. The service never waits for the app and never looks at what it has read: more than `frames` behind, and the oldest are gone.
+- **To wait:** set `waiting` to 1 and sleep in `futex(FUTEX_WAIT)` on `wr`, with a timeout. The service wakes it after each write.
+- **On hook only, for now.** The base microphone, with the loudspeaker as for an app's sound. Lifting the handset, Speaker and Headset start a call as they always do, and the app is paused.
+- **Settling.** The first 0.5 s after it comes on is silence while the microphone's front end settles, with `state` 2. The DC offset is taken off.
+- **Calls win.** While the phone rings or plays a tone, `state` is 2 and silence is written at the same rate.
+- **Off the screen,** from PAUSE on, nothing is written and `state` is 0. It starts again by itself on RESUME if the app had asked for it. `state` is also 0 when there is no audio service, as in the simulator.
+- **Never to a call.** What an app hears is not played or sent anywhere else.
+- **No `T48_MIC_FD`:** no permission, a shell older than level 7, or a kernel without memfd. MIC is then ignored.
+
+With libt48: `t48_mic_open()` (sends MIC 1), `t48_mic_read()` and `t48_mic_available()` (never wait), `t48_mic_wait()`, `t48_mic_live()` (state 1), `t48_mic_lost()` (samples lost by reading too slowly), `t48_mic_close()` (MIC 0). The smallest program that hears anything is [`libt48/examples/mic`](../libt48/examples/mic/mic.c), a level meter.
+
+In the simulator there is no microphone unless it is given an audio service: run `t48-audiod --mic in.wav` and give the simulator `--audio` with its control socket.
 
 ## Lamps
 
@@ -196,7 +226,7 @@ then for each family:
 
 The faces are, in order: 12 px fixed width, 15 px, 19 px, 19 px bold, 15 px fixed width, 26 px bold, 40 px bold, 104 px bold (digits, colon, dot, minus and space only). `glyphs` is the offset of 95 records, for ASCII 32 to 126: `i16 adv, w, h, xoff, yoff, u16 0, u32 off`. A glyph is `w` x `h` bytes of coverage (0 to 255), row by row, at `coverage + off`; draw it `xoff`, `yoff` from the pen and the top of the line, then move the pen `adv`.
 
-An app written for level 1 skips THEME and never looks at the font file: it keeps its own colours and B612. An app built with a level 2 libt48 runs on a level 1 shell as Switchboard. So `"api": 1` in the manifest is still right for an app that only follows the theme; ask for 2 only if the app cannot do without it. The same goes for level 3: an app that flips when it can and draws by DAMAGE when it cannot (`t48_flip_start()` gives NULL) may still say 1 or 2. And for level 4: an app that is content to be silent on an older phone (`t48_sound_open()` gives -1) need not ask for 4. Nor for 5, if it can do without lamps.
+An app written for level 1 skips THEME and never looks at the font file: it keeps its own colours and B612. An app built with a level 2 libt48 runs on a level 1 shell as Switchboard. So `"api": 1` in the manifest is still right for an app that only follows the theme; ask for 2 only if the app cannot do without it. The same goes for level 3: an app that flips when it can and draws by DAMAGE when it cannot (`t48_flip_start()` gives NULL) may still say 1 or 2. And for level 4: an app that is content to be silent on an older phone (`t48_sound_open()` gives -1) need not ask for 4. Nor for 5, if it can do without lamps, or 7 if it can do without the microphone (`t48_mic_open()` gives -1).
 
 ## Life of an app
 
@@ -234,5 +264,5 @@ An installed app is a folder holding `manifest.json`, the program and an icon. T
 - `name`, `version` and `description` are shown to the owner; `t48-pack` (in the SDK) needs `name` and `version`, and copies `description` into the feed.
 - `category`: one of `General`, `Games`, `Radio`, `Tools`, `Media`, as written. The app manager groups apps by it ([apps.md](apps.md)); without one the app is General. `t48-pack` refuses any other value and copies it into the feed. Older firmware ignores it.
 - `icon` is a binary PPM (P6) up to 96 x 96 for now; without one the launcher shows the name's first letter. PNG will follow when libt48 can read it.
-- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `network` is not enforced yet.
+- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `network` is not enforced yet.
 - `settings`: each has a `key`, a `label`, a `type` (`text`, `number`, `bool` or `password`) and a `default`, and reaches the app as a SETTING message. The value is the manifest's default unless the owner has changed it in Settings, App settings ([settings.md](settings.md#an-apps-settings)), which keeps it in `/data/config/apps/<id>.conf`.
