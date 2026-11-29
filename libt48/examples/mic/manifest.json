@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "A level meter, to check the microphone for apps",
   "api": 7,
+  "screen": "any",
   "exec": "mic",
   "category": "Tools",
   "permissions": ["audio-in"]

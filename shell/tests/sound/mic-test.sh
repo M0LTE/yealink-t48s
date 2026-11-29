@@ -4,8 +4,10 @@
 # the simulator runs the mic example against a real t48-audiod whose
 # "microphone" is a WAV file (a 1 kHz tone on a DC offset), and the app's own
 # figures in the log say what reached it.
-#   mic-test.sh BUILD_DIR     (run by make check)
+#   mic-test.sh BUILD_DIR     (run by make check and make check-mic; BUILD_DIR/apps and
+#                              BUILD_DIR/extra must be built, as those targets do)
 set -e
+[ -d "$1/apps" ] && [ -d "$1/extra/mic" ] || { echo "mic-test.sh: $1/apps or $1/extra is not built: use make check-mic"; exit 1; }
 O=$(cd "$1" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 make -s -C "$HERE/../../../audiod" >/dev/null
@@ -21,9 +23,16 @@ PY
 PID=$!
 echo "== tests/sound/mic.script (with t48-audiod)"
 cd "$O"
+mkdir -p shots
 rm -rf simdata
 ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
     --audio "$RUN/ctl.sock" --script ../tests/sound/mic.script 2>sim.log || { cat sim.log "$RUN/audiod.log"; exit 1; }
+# rings so far: the permitted app's alone (the T46S run below opens one more)
+rings=$(grep -c "app microphone open" "$RUN/audiod.log" || true)
+echo "== tests/sound/mic-t46s.script (with t48-audiod)"
+rm -rf simdata
+./t48-sim --model t46s --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
+    --audio "$RUN/ctl.sock" --script ../tests/sound/mic-t46s.script 2>sim-t46s.log || { cat sim-t46s.log "$RUN/audiod.log"; exit 1; }
 kill $PID; wait $PID 2>/dev/null || true
 cat "$RUN/audiod.log"
 fails=0
@@ -32,7 +41,8 @@ check() { if eval "$1"; then echo "  ok   $2"; else echo "  FAIL $2"; fails=$((f
 peak=$(sed -n 's/.*mic: closed: [0-9]* samples, peak \([0-9]*\),.*/\1/p' sim.log | head -1)
 check '[ -n "$peak" ] && [ "$peak" -gt 7000 ] && [ "$peak" -lt 9500 ]' "the app heard the tone without its DC offset (peak ${peak:-none}, want about 8000)"
 check 'grep -q "mic: listening: .* live" sim.log' "the app was told the microphone is live"
-check '[ "$(grep -c "app microphone open" "$RUN/audiod.log")" = 1 ]' "without the permission no ring reaches the audio service"
+check '[ "$rings" = 1 ]' "without the permission no ring reaches the audio service"
 check 'grep -q "mic: no microphone from this shell" sim.log' "and the app is told it has no microphone"
+check 'grep -q "mic: listening: .* live" sim-t46s.log' "on a T46S too, at the screen's own size"
 check 'grep -q "app microphone closed" "$RUN/audiod.log"' "the audio service let the ring go when the app quit"
 [ $fails = 0 ]

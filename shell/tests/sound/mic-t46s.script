@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The microphone example on a T46S: given the screen's own size (480x272), with the
+# first soft key to switch the microphone off and on (mic-test.sh runs it).
+run mkdir -p simdata/installed && cp -r extra/mic simdata/installed/
+waitstate audio up 3000
+key soft1
+expect launcher
+# Clock, Crasher, Microphone, ...
+key right
+key right
+key soft1
+waitframe 3000
+expect app
+expectstate appid mic
+expectstate appsize 480x272
+waitstate audio.mic 2 1000
+waitstate audio.mic.live 1 2000
+wait 1000
+shot shots/t46s-mic-live.png
+key soft1
+waitstate audio.mic 1 500
+wait 300
+shot shots/t46s-mic-off.png
+key soft1
+waitstate audio.mic 2 500
+waitstate audio.mic.live 1 2000
+key x
+waitscreen launcher 2000
+waitstate audio.mic 0 500

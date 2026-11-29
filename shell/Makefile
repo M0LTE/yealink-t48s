@@ -3,6 +3,7 @@
 #   make            for this PC: build/t48-shell, build/t48-sim
 #   make check      run the simulator tests (pictures land in build/shots/; the T46S's are t46s-*.png); the last one needs ../audiod built too.
 #                   tests/small/ run as a T46S and tests/sip/ as a T48S, both with tests/small/fakesip.py for baresip
+#   make check-mic  only the microphone test, with what it needs built
 #   make CC=~/src-build/t48s/bin/armcc O=build-arm     for the phone (static, musl)
 #   make LIB=/path/to/libt48.a $(O)/t48-shell   against an installed libt48 (Buildroot)
 CC ?= cc
@@ -114,6 +115,10 @@ check: all $(O)/apps $(O)/extra $(O)/feeds $(O)/test_dialplan $(O)/test_certs $(
 	sh tests/sound/mic-test.sh $(O)
 	@echo "all simulator tests passed"
 
+# the microphone test alone (it needs ../audiod, built for it): the launcher's apps and the test's own
+check-mic: all $(O)/apps $(O)/extra
+	sh tests/sound/mic-test.sh $(O)
+
 # the same against the real feed on the internet: installs hello, links and
 # waterfall, and starts them if RUNNER (such as qemu-arm) is given, as they
 # are built for the phone
@@ -127,4 +132,4 @@ clean:
 	$(MAKE) -C ../libt48 clean
 
 FORCE:
-.PHONY: all check check-live clean FORCE
+.PHONY: all check check-mic check-live clean FORCE
