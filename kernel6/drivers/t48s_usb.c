@@ -9,7 +9,9 @@
  * (read from U-Boot 2.5.3.0-T48S: ehci_hcd_init at 0x03B24EC4 hands out
  * 0x80400800 or 0x80410800, and the phone uses index 1). The EHCI itself is
  * standard and is driven by the kernel's own ehci-platform driver
- * ("generic-ehci").
+ * ("generic-ehci"). Its companion OHCI, at the start of the same block
+ * (0x80410000), takes full-speed and low-speed devices and is driven by
+ * ohci-platform ("generic-ohci"); both are children of this driver's node.
  *
  * Its interrupt is line 17 of the first interrupt controller, IRQ_USBHD2
  * ("USB host2/device2"), level, active high. Not 18: IRQ_USBH1 belongs to

@@ -178,7 +178,11 @@ Planned, not scheduled:
 - **Hubs**, so a keyboard and a stick or a serial device can be in at once.
 - **USB serial for apps** ([#74](https://github.com/M0LTE/yealink-t48s/issues/74)): drivers for FTDI, CP210x, CH34x and CDC-ACM, and a way for an app to be given a port, likely a manifest permission as for audio. FTDI ports get `latency_timer` set to 1, which real-time audio over serial needs. For: a NinoTNC (packet radio), a KV4P HT (an SA818 radio with rig control and audio on one link), an MMDVM hotspot, radios running Radio Foundry firmware, and a DVStick for AMBE transcoding (DMR, Fusion).
 
-To settle first: our kernel has no OHCI, so a full-speed device, as most serial chips are, may need a hub with a transaction translator; and the 2.5 MB kernel slot has little room left, so the drivers may have to be modules on the system image.
+Settled 2026-11-29: controller 1 has a companion OHCI at 0x80410000 beside its EHCI (the EHCI's HCSPARAMS says one companion; the OHCI's HcRevision is 0x110 and its HcFmInterval 0x2EDF at reset). A full-speed device, as most serial chips are, was handed to it by the EHCI. The kernel now drives it (`generic-ohci`, sharing interrupt 17 with the EHCI), so full-speed devices need no hub. The FTDI, CH34x, CP210x, PL2303 and CDC-ACM drivers are built in (`kernel6/usb.config`): the OHCI and all five cost 29,264 bytes of the T48S's flash kernel, leaving 253,951 of the 2.5 MB slot. Modules on the system image would come out of step with the kernel, which is updated on its own (install.md).
+
+Tested 2026-11-29 on a live start from a stick: a PL2303 adapter (067b:2303) came up on the OHCI at 12 Mbit/s as `/dev/ttyUSB0`, took baud rate changes and wrote. Swapped for a stick and back in the same boot, each went to its own controller every time: the stick to the EHCI at 480 Mbit/s once the adapter was out, the adapter to the OHCI again once the stick was out. Nothing has been read back through an adapter yet, and FTDI, CH34x, CP210x and CDC-ACM devices have not been plugged in.
+
+Still to do for apps: the port is root's alone (`0600`), so an app needs the manifest permission that gives it a port; and `latency_timer` set to 1 on FTDI ports.
 
 ## 4. Configuration, patchability and safety
 

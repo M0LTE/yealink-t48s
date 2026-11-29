@@ -24,7 +24,7 @@ The BCM11188 row, decoded from the image:
 | VDEC | 0 | absent |
 | SPU, PKA, RNG | 1, 1, 1 | present |
 | CLCD, KEYPAD, LEDM, PIF, UARTB, VPM | 1 | present |
-| USB | 2 | controller 1 only; controller 0 absent |
+| USB | 2 | controller 1 only; controller 0 absent. Controller 1 is an EHCI at +0x800 with a companion OHCI at +0x000 (read on the phone 2026-11-29) |
 | ETH_PHY, ETH_GMII | 3, 3 | both ports |
 | ETH_SGMII | 0 | absent |
 | TSC | 0 | no on-chip touch controller (matches the board: touch is an external TSC2046) |

@@ -24,7 +24,7 @@
 #                    more config fragment if kernel6/MODEL.config exists
 #                    (docs/models.md)
 #   DTS              board device tree (default bcm11188-yealink-MODEL)
-#   USB=0            leave out USB sticks (kernel6/usb.config)
+#   USB=0            leave out USB: sticks and serial adapters (kernel6/usb.config)
 #   EXTRA_CONFIG     one more config fragment
 #   OUT              name of the result (default zImage-t48s)
 #   SLOT=1           fail if the result is larger than the 2.5 MB kernel partition
