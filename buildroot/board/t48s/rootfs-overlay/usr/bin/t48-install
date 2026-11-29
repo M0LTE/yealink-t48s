@@ -161,10 +161,22 @@ mfile() {
     { meter < "$mf" 3>&5 | { "$@"; echo $? > "$WORK/rc"; }; } 5>&1 | track "$mw"
     [ "$(cat "$WORK/rc")" = 0 ]
 }
+# A dump is clean with no bad block, no read error and nothing the error
+# correction could not put right. Bits it did put right are worn flash doing what
+# error correction is for: the bytes read are the bytes written (the nandrestore -n
+# check below proves it for every page), so they are counted, not refused.
 dump_clean() {
     grep -q " 0 bad blocks, 0 read errors" "$WORK/log" || return 1
-    if grep -q "kernel ECC" "$WORK/log"; then grep -q "0 bit errors corrected, 0 failed" "$WORK/log" || return 1; fi
+    if grep -q "kernel ECC" "$WORK/log"; then grep -q "bit errors corrected, 0 failed" "$WORK/log" || return 1; fi
 }
+# why dump_clean said no, in a few words ($1: the partition)
+unclean() {
+    if ! grep -q " 0 bad blocks," "$WORK/log"; then echo "Flash has a bad block in $1"
+    elif grep -q "kernel ECC" "$WORK/log" && ! grep -q ", 0 failed" "$WORK/log"; then echo "Uncorrectable flash error in $1"
+    else echo "Flash read error in $1"; fi
+}
+# bits the error correction put right in the last dump
+corrected() { sed -n 's/.*kernel ECC during this dump: \([0-9]*\) bit errors corrected.*/\1/p' "$WORK/log"; }
 
 do_backup() {
     live || die "Not started from a stick"
@@ -185,7 +197,7 @@ do_backup() {
     TOTAL=0
     for p in $PARTS; do TOTAL=$((TOTAL + ${p##*:} / 2048 * 2112 / 1000)); done
     SPAN=$((TOTAL * 4)); LO=0; HI=99
-    : > "$WORK/sums"; at=0
+    : > "$WORK/sums"; : > "$WORK/fixed"; at=0
     DOING=Copying; SUB=0; DIV=1
     for p in $PARTS; do
         n=${p%%:*}; r=${p#*:}; name=${r%%:*}; size=${r#*:}
@@ -194,9 +206,10 @@ do_backup() {
         progress $at
         mdump "$n" "$f" "$at"
         s=$(cat "$WORK/s" 2>/dev/null); [ -n "$s" ] || die "Reading $name failed"
-        dump_clean || die "Flash has a bad block or read error in $name"
+        cp "$WORK/log" "$(B)/mtd$n-$name.log"   # kept, clean or not: it says why
+        dump_clean || die "$(unclean "$name")"
         [ "$(wc -c < "$f")" = $((size / 2048 * 2112)) ] || die "Stick write failed ($name)"
-        cp "$WORK/log" "$(B)/mtd$n-$name.log"
+        c=$(corrected); [ "${c:-0}" = 0 ] || echo "$name: $c" >> "$WORK/fixed"
         echo "$s  mtd$n-$name.dataoob" >> "$WORK/sums"
         at=$((at + size / 2048 * 2112 / 1000))
     done
@@ -205,6 +218,7 @@ do_backup() {
         echo "phone kernel: $(uname -r)"
         echo "MAC: $(cat /sys/class/net/eth0/address 2>/dev/null)"
         echo "format: per page 2048 data bytes then 64 spare bytes (nandread -o)"
+        echo "bits put right by error correction while copying: $(if [ -s "$WORK/fixed" ]; then tr '\n' ',' < "$WORK/fixed" | sed 's/,$//; s/,/, /g'; else echo none; fi)"
         echo; cat "$PROC/mtd"
     } > "$(B)/MANIFEST"
     echo "$(sum < "$(B)/MANIFEST")  MANIFEST" >> "$WORK/sums"
