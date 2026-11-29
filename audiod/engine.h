@@ -32,6 +32,9 @@ struct engine {
 	const int16_t *app;	/* an app's frame for the next tick, or NULL */
 	int app_gain;		/* what the app's sound was last mixed at, Q15 */
 	int app_heard;		/* the last tick played some of it */
+	int appmic;		/* an app's microphone is on (on hook: the APPMIC row) */
+	int appmic_settle;	/* frames still to send it as silence after the microphone came on */
+	struct dcblock appmic_dc;
 };
 
 void engine_init(struct engine *e);
@@ -65,10 +68,23 @@ static inline int engine_app_held(const struct engine *e)
 	return e->ring || tone_active(&e->alert) || (e->route && e->call);
 }
 
+/* An app's microphone, on hook only. Turning it on sends the app silence
+ * while the microphone's front end settles. */
+void engine_set_appmic(struct engine *e, int on);
+/* Calls win here too: while the phone rings, a tone plays or a route is set
+ * the app gets silence */
+static inline int engine_appmic_held(const struct engine *e)
+{
+	return e->ring || tone_active(&e->alert) || e->route;
+}
+/* One tick of the app's microphone: 1 and the frame for it in out (the DC
+ * taken off), or 0 if it is to have silence (held, or settling). */
+int engine_appmic_frame(struct engine *e, const int16_t *mic_in, int16_t *out);
+
 /* Row of the route table the hardware should be set up for */
 static inline int engine_hw_row(const struct engine *e)
 {
-	return e->route ? e->route : ROUTE_ALERT;
+	return e->route ? e->route : e->appmic ? ROUTE_APPMIC : ROUTE_ALERT;
 }
 
 /* True while a tone, the ringer or a key sound is playing */

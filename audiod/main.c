@@ -37,6 +37,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include "appmic.h"
 #include "appsnd.h"
 #include "engine.h"
 #include "hw.h"
@@ -70,6 +71,8 @@ static struct client call = { .fd = -1 };
 static struct appsnd app;
 static int16_t *custom;		/* the custom ringtone's samples (malloc) */
 static int app_told, app_owner = -1, app_heard;
+static struct appmic appmic;	/* an app's microphone */
+static int mic_told, mic_owner = -1, mic_live;
 
 /* --record: a test aid for measuring and tuning on the phone. While a call
  * stream is open, each tick's three frames go to a 3-channel WAV file:
@@ -249,6 +252,8 @@ static void fill_state(struct t48ac_state *s)
 	s->app = (unsigned char)app_told;
 	s->app_sound = app_heard > 0;
 	s->ringtone = (unsigned char)engine_ringtone(&eng);
+	s->mic = (unsigned char)mic_told;
+	s->mic_live = (unsigned char)mic_live;
 }
 
 /* A custom ringtone from a file the shell opened: raw 16 kHz mono s16le, up
@@ -296,11 +301,26 @@ static void app_drop(const char *why)
 	app_owner = -1;
 }
 
+/* An app's microphone, likewise */
+static void mic_drop(const char *why)
+{
+	if (!appmic.ring)
+		return;
+	say("app microphone closed (%s): %lu frames, %lu of them silence, peak %d", why, appmic.frames, appmic.held, appmic.peak);
+	appmic_close(&appmic);
+	engine_set_appmic(&eng, 0);
+	mic_told = T48AC_MIC_GONE;
+	mic_owner = -1;
+	mic_live = 0;
+}
+
 static void ctl_drop(int i)
 {
 	/* an app does not outlive the shell that started it */
 	if (app_owner == i)
 		app_drop("the shell went away");
+	if (mic_owner == i)
+		mic_drop("the shell went away");
 	if (ctl[i].passed >= 0)
 		close(ctl[i].passed);
 	ctl[i].passed = -1;
@@ -330,10 +350,10 @@ static void ctl_read(int i)
 		static const unsigned char need[] = {
 			[T48AC_HELLO] = 2, [T48AC_ROUTE] = 1, [T48AC_VOLUME] = 2, [T48AC_MUTE] = 1,
 			[T48AC_TONE] = 1, [T48AC_RING] = 1, [T48AC_KEY] = 1, [T48AC_GET] = 0,
-			[T48AC_APP] = 1,
+			[T48AC_APP] = 1, [T48AC_MIC] = 1,
 		};
 
-		if (type < T48AC_HELLO || type > T48AC_APP)
+		if (type < T48AC_HELLO || type > T48AC_MIC)
 			continue;	/* unknown: skipped, as the protocol says */
 		if (len < need[type]) {
 			ctl_error(i, type, T48AC_ERR_LENGTH);
@@ -431,6 +451,45 @@ static void ctl_read(int i)
 			appsnd_front(&app, p[0] == T48AC_APP_FRONT);
 			appsnd_publish(&app, engine_app_held(&eng), hw->play_delay);
 			break;
+		case T48AC_MIC:
+			if (p[0] >= T48AC_MIC_COUNT) {
+				ctl_error(i, type, T48AC_ERR_VALUE);
+				break;
+			}
+			if (p[0] == T48AC_MIC_GONE) {
+				if (mic_owner == i)
+					mic_drop("the app has gone");
+				break;
+			}
+			if (len >= 2 && p[1]) {
+				/* a new app's ring: checked before the one in use is let go */
+				struct appmic fresh;
+				int fd = ctl[i].passed;
+
+				ctl[i].passed = -1;
+				memset(&fresh, 0, sizeof(fresh));
+				if (fd < 0 || appmic_open(&fresh, fd) < 0) {
+					say("app microphone: the ring is not a sealed memfd of %d bytes: refused", T48AC_MIC_BYTES);
+					ctl_error(i, type, T48AC_ERR_RING);
+					break;
+				}
+				mic_drop("replaced by a new app");
+				appmic = fresh;
+				mic_owner = i;
+				say("app microphone open");
+			}
+			if (!appmic.ring || mic_owner != i) {
+				ctl_error(i, type, T48AC_ERR_RING);
+				break;
+			}
+			if (p[0] != mic_told)
+				say("app microphone %s", p[0] == T48AC_MIC_ON ? "on" : "off");
+			mic_told = p[0];
+			appmic_set(&appmic, p[0]);
+			engine_set_appmic(&eng, appmic_active(&appmic));
+			if (!appmic_active(&appmic))
+				mic_live = 0;
+			break;
 		}
 	}
 	if (ctl[i].fd >= 0 && r < 0)
@@ -477,7 +536,7 @@ static void ctl_publish(void)
 static int wanted(void)
 {
 	return eng.route || call.fd >= 0 || engine_sounding(&eng) || appsnd_waiting(&app) > 0 ||
-	       (app.ring && app.front);
+	       (app.ring && app.front) || appmic_active(&appmic);
 }
 
 /* Open, switch or close the hardware to match what is wanted */
@@ -518,6 +577,13 @@ static void tick(const int16_t *mic)
 	if (appsnd_take(&app, app_in, engine_app_held(&eng), hw->play_delay))
 		engine_app_frame(&eng, app_in);
 	engine_tick(&eng, mic, have ? spk_in : 0, mic_msg.samples, spk_out);
+	if (appmic_active(&appmic)) {
+		int16_t mic_app[FRAME];
+		int live = engine_appmic_frame(&eng, mic, mic_app);
+
+		appmic_put(&appmic, live ? mic_app : 0, live ? T48_MIC_ON : T48_MIC_HELD);
+		mic_live = live;
+	}
 	hw->playback(hw, spk_out);
 	if (call_ready || app.front)
 		rec_frame(mic_msg.samples, have ? spk_in : 0, spk_out);
@@ -691,6 +757,7 @@ int main(int argc, char **argv)
 
 	call_drop("service stopping");
 	app_drop("service stopping");
+	mic_drop("service stopping");
 	if (rec) {
 		rec_header();
 		fclose(rec);

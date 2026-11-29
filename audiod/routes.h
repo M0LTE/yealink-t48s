@@ -13,10 +13,13 @@
 
 #define ROUTE_MAX_CTL 24
 
-/* Rows: the three call routes by their t48ac_route number, and ALERT, the
- * loudspeaker for ringing and on-hook tones (used while the route is NONE) */
-#define ROUTE_ALERT 0
-#define ROUTE_ROWS  T48AC_ROUTE_COUNT
+/* Rows: the three call routes by their t48ac_route number; ALERT, the
+ * loudspeaker for ringing and on-hook tones (used while the route is NONE);
+ * and APPMIC, the same with the base microphone on, for an app's
+ * microphone on hook */
+#define ROUTE_ALERT  0
+#define ROUTE_APPMIC T48AC_ROUTE_COUNT
+#define ROUTE_ROWS   (T48AC_ROUTE_COUNT + 1)
 
 struct route_ctl {
 	char name[44];		/* ALSA mixer control name */

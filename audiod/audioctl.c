@@ -28,6 +28,7 @@
 static const char *const route_names[] = { "none", "handset", "speaker", "headset" };
 static const char *const vol_names[] = { "", "handset", "speaker", "headset", "ringer", "app" };
 static const char *const app_names[] = { "none", "paused", "front" };
+static const char *const mic_names[] = { "none", "off", "on" };
 static const char *const tone_names[] = { "off", "dial", "ringback", "busy", "error", "waiting" };
 static const char *const ringtone_names[] = { "standard", "long", "chime", "pulse", "custom" };
 
@@ -129,12 +130,13 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("route=%s mute=%u tone=%s ring=%u ringtone=%s call=%u vol=handset:%u,speaker:%u,headset:%u,ringer:%u,app:%u "
-	       "app=%s%s hw=%s%s%s\n",
+	       "app=%s%s mic=%s%s hw=%s%s%s\n",
 	       s.route < 4 ? route_names[s.route] : "?", s.mute,
 	       s.tone < 6 ? tone_names[s.tone] : "?", s.ring,
 	       s.ringtone < T48AC_RINGTONE_COUNT ? ringtone_names[s.ringtone] : "?", s.call,
 	       s.vol[1], s.vol[2], s.vol[3], s.vol[4], s.vol_app,
 	       s.app < 3 ? app_names[s.app] : "?", s.app_sound ? ",sounding" : "",
+	       s.mic < 3 ? mic_names[s.mic] : "?", s.mic_live ? ",live" : "",
 	       s.hw & T48AC_HW_CAPTURE ? "capture," : "", s.hw & T48AC_HW_PLAYBACK ? "playback," : "",
 	       s.hw & T48AC_HW_RUNNING ? "running" : "idle");
 	return failed;

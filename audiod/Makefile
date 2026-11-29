@@ -20,10 +20,10 @@ CFLAGS += -Wall -Wextra -std=gnu99 -D_GNU_SOURCE -I. -I$(T48AUDIO) -I$(LIBT48_IN
 # speexdsp has two unused floating-point helpers: dropped at link time
 LDFLAGS += -static -Wl,--gc-sections -lm
 
-CORE = dsp.c tone.c echo.c aec.c pace.c engine.c routes.c msg.c appsnd.c $(SPX_OBJS)
+CORE = dsp.c tone.c echo.c aec.c pace.c engine.c routes.c msg.c appsnd.c appmic.c $(SPX_OBJS)
 SRCS = main.c hw_null.c hw_alsa.c $(CORE)
 HDRS = $(wildcard *.h include/*.h) $(T48AUDIO)/t48audio_proto.h $(LIBT48_INCLUDE)/t48_proto.h
-TESTS = test_dsp test_tone test_pace test_echo test_aec test_engine test_msg test_appsnd
+TESTS = test_dsp test_tone test_pace test_echo test_aec test_engine test_msg test_appsnd test_appmic
 
 all: $(O)/t48-audiod $(O)/t48-audioctl
 
