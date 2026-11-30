@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# An app that takes over the phone keys (level 7, override-phone), with the audio
+# service on its file backend and tests/small/fakesip.py for baresip (mic-test.sh
+# starts both and checks the logs afterwards).
+run mkdir -p simdata/installed && cp -r extra/phonekeys extra/nophonekeys extra/phonekeysbusy simdata/installed/
+waitstate audio up 3000
+key ok
+expect launcher
+# Clock, Crasher, No phone keys, Phone keys, Phone keys busy
+key right
+key right
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid phonekeys
+waitstate phonekeys 1 2000
+# the handset lifted: the app gets it, no dialler, and its sound goes to the handset
+hook off
+wait 300
+expect app
+expectstate appid phonekeys
+waitstate audio.approute handset 1000
+expectstate audio.route none
+expectstate audio.tone 0
+# the other phone keys are the app's too, all but the volume keys
+key speaker
+key mute
+key headset
+key hold
+key transfer
+key redial
+key message
+wait 300
+expect app
+expectstate audio.route none
+# put down: back to the loudspeaker
+hook on
+wait 300
+expect app
+waitstate audio.approute none 1000
+# Home with the handset lifted: the keys and the route go back, and no dial tone starts
+hook off
+waitstate audio.approute handset 1000
+key x 1000
+expect launcher
+expectstate phonekeys 0
+waitstate audio.approute none 1000
+expectstate audio.tone 0
+expectstate audio.route none
+# back in front: a handset still lifted is a press
+key ok
+expect app
+waitstate phonekeys 1 2000
+waitstate audio.approute handset 1000
+# put down while away: back in front, the handset route it had asked for is forgotten
+key x 1000
+expect launcher
+hook on
+wait 300
+expect launcher
+key ok
+expect app
+waitstate phonekeys 1 2000
+wait 300
+expectstate audio.approute none
+shot shots/phonekeys.png
+# a call while it has the phone: it shows it; the phone's screen stays away, and the ringer is silent until it asks
+run sh -c "echo incoming 1002 Bob > simdata/sip.sock.cmd"
+waitstate phone incoming 3000
+wait 300
+expect app
+expectstate audio.ring 0
+key 1
+waitstate audio.ring 1 1000
+key 0
+waitstate audio.ring 0 1000
+# rejected: the caller hears busy, and the app stays
+key hash
+waitstate phone idle 2000
+expect app
+expectstate phonekeys 1
+# answered: the call takes the screen, and the app is back when it ends
+run sh -c "echo incoming 1003 > simdata/sip.sock.cmd"
+waitstate phone incoming 3000
+expect app
+key ok
+waitstate phone incall 3000
+expect call
+expectstate audio.route speaker
+key speaker
+waitscreen app 6000
+waitstate phonekeys 1 2000
+# Home while a call it shows is ringing: the call becomes the phone's, on its screen and ringing
+run sh -c "echo incoming 1004 > simdata/sip.sock.cmd"
+waitstate phone incoming 3000
+expect app
+key x 1000
+waitscreen call 2000
+waitstate audio.ring 1 1000
+key x
+waitstate phone idle 6000
+waitscreen launcher 2000
+waitstate app stopped 2000
+# Phone keys, still open behind: closed
+key ok
+waitframe 3000
+expect app
+key x
+waitscreen launcher 2000
+expectstate app none
+# the same app without the permission: the handset starts a call as always
+key left
+key ok
+waitframe 3000
+expect app
+expectstate appid nophonekeys
+wait 500
+expectstate phonekeys 0
+hook off
+expect call
+hook on
+expect app
+expectstate audio.approute none
+key x
+waitscreen launcher 2000
+# the permission, but it does not show calls: one that comes in is turned away busy, and the app stays
+key right
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid phonekeysbusy
+waitstate phonekeys 1 2000
+run sh -c "echo incoming 1005 > simdata/sip.sock.cmd"
+wait 1500
+expect app
+expectstate phone idle
+expectstate audio.ring 0
+expectstate last m:1005
+key x
+waitscreen launcher 2000

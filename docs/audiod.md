@@ -9,6 +9,7 @@ Issue [#24](https://github.com/M0LTE/yealink-t48s/issues/24). Design: [architect
 - **Runs on the phone (2026-11-23).** With the kernel driver's playback it plays tones and call audio through the loudspeaker and the handset, and a real call to an echo service went round the whole loop. [Results below](#on-the-phone). Which input and output is which is settled by the daytime tests and kept in [one table](#the-route-table) that a text file can override. How it sounds still needs an ear.
 - **Cost, measured on the phone:** about 2.6% of the processor while a speakerphone call's audio runs, kernel side included. The sample work alone is 0.4%; the rest is waking up fifty times a second. All integer.
 - **Apps can play sound** (issue [#63](https://github.com/M0LTE/yealink-t48s/issues/63)): 16 kHz mono from a ring in memory the app shares with the service, mixed in with everything else, under the loudspeaker's limit, and silent whenever the phone rings or is in a call. [Below](#an-apps-sound).
+- **Apps can hear the base microphone** on hook, with the `audio-in` permission: 16 kHz mono into a ring the app shares with the service, never sent to a call. [Below](#an-apps-microphone).
 - **Echo:** nothing for handset and headset. The speakerphone uses voice switching (whoever is talking gets the channel), which costs almost nothing. [Reasons below](#echo). A real echo canceller is built in as `echo aec`, off until it has been tried by ear: [aec.md](aec.md).
 
 ## What it does
@@ -94,8 +95,10 @@ For the shell to adopt: [`audiod/include/t48_audio_ctl.h`](../audiod/include/t48
 | KEY | `u8 character` | DTMF sound for `0-9 * #`, a click for anything else; for the owner's ear only, baresip sends the real DTMF |
 | GET | none | answered with STATE |
 | APP | `u8`: 0 gone, 1 off the screen, 2 in front; then optional `u8 ring`: 1 when a new app's ring comes as a descriptor beside this message. A ring that fails the checks is refused before the one playing is let go | [An app's sound](#an-apps-sound) |
+| MIC | `u8`: 0 gone, 1 off, 2 on; then optional `u8 ring`, as for APP | [An app's microphone](#an-apps-microphone) |
+| APPROUTE | `u8 route`: 0 none or 2 speaker (the loudspeaker and base microphone, as before), 1 handset, 3 headset | [An app's route](#an-apps-route) |
 
-The service sends STATE (route, mute, tone, ring, the ringtone, whether baresip's call stream is up, the volumes, what the hardware can do, where the app is and whether its sound is playing) in answer to HELLO and GET and whenever any of it changes, and ERROR for a message it refuses.
+The service sends STATE (route, mute, tone, ring, the ringtone, whether baresip's call stream is up, the volumes, what the hardware can do, where the app is and whether its sound is playing, whether an app's microphone is on and live, the app's route) in answer to HELLO and GET and whenever any of it changes, and ERROR for a message it refuses.
 
 What the shell does with it:
 
@@ -105,6 +108,7 @@ What the shell does with it:
 - **Call coming in:** RING 1. To answer: RING 0, then ROUTE, then tell baresip to accept. (In that order, so the answering owner never hears a call waiting beep.) Rejected or missed: RING 0.
 - **Volume keys:** VOLUME for the route in use; on hook the ringer, or apps while an app with sound is in front. The shell saves the number.
 - **An app with the `audio-out` permission starts:** APP 2 with its ring. APP 1 the moment it is paused, 2 when it is back, 0 when it has gone. Sent again, with the ring, if the service restarts.
+- **An app with the `audio-in` permission starts:** MIC 1 with its ring. MIC 2 while the app has asked for the microphone and is in front, 1 otherwise (at once on PAUSE), 0 when it has gone. Sent again, with the ring, if the service restarts.
 
 Tones are the UK plan (dial 350+440 Hz; ringback 400+450 Hz in the double-ring rhythm; busy 400 Hz, 0.375 s on and off; error 400 Hz steady). The ringer is two notes (1000 and 1250 Hz) taking turns 20 times a second in the same double-ring rhythm; each note is a sine that fades into the other over 6 ms, and each burst fades in and out over 20 ms. Every tone starts and stops on a half-cosine fade. Another country is another small table in `tone.c`.
 
@@ -148,6 +152,34 @@ Issue [#63](https://github.com/M0LTE/yealink-t48s/issues/63). The app's side is 
 
 **Cost.** One more source to mix: about 5 microseconds a frame on the phone by the bench's scale. The clock is the cost, as for anything else that makes sound: 2.6% of the processor while it runs. libt48's resampler, measured on the phone: 0.55% of the processor for 48 kHz stereo, 0.51% for 44.1 kHz, 0.26% for 22.05 kHz.
 
+## An app's microphone
+
+The app's side is in [app-protocol.md](app-protocol.md#microphone); `appmic.c` is the service's.
+
+**Transport:** as for sound the other way. The shell makes a sealed memfd (4096 bytes of header, then 8192 samples, half a second), gives one descriptor to the app and one to the service with MIC. Each tick the service copies one frame in and moves `wr`; that copy is all there is. If the app is asleep waiting, the service wakes it with a futex.
+
+**The app is not trusted.** The service writes the header itself when it takes the ring, keeps its own count of what it has written, and reads nothing back but `waiting`. It never waits for the app: one that reads too slowly loses the oldest samples, and that is its business.
+
+**Rules:**
+
+- **On hook, unless the app has a route.** While MIC is on and no route is set the hardware runs the `appmic` row of the route table: the alert row (loudspeaker, so an app's sound still plays) with the base microphone on at the speakerphone's gains, no echo control. It has not been checked on a phone, and is in the routes file like the others. An app that has taken over the phone keys can move it to the handset or headset ([below](#an-apps-route)).
+- **Settling.** The first 25 frames (0.5 s) after it comes on, and after the phone goes back on hook, are written as silence: the same thump the call path holds back. The DC filter learns meanwhile, so the first frame the app hears has no offset.
+- **Calls win.** While RING is on, a tone plays or a route is set, silence is written at the same rate and the ring's `state` says held.
+- **Nothing goes anywhere else.** The app's microphone is never mixed into the loudspeaker or sent on the call stream.
+- **The hardware** runs while it is on, and idles as usual after it goes off.
+
+Tested in `test_appmic` (the ring: only a sealed memfd of the right size is taken, every sample once and in order round the ring, an app that scribbles on the header cannot move where the service writes; the engine: its row, the settling, the DC, calls win), the socket test (the real daemon with a WAV file as the microphone, at 16000 samples a second, held while ringing and while a route is set, settling again back on hook, nothing on the loudspeaker), and `shell/tests/sound/mic-test.sh` (the simulator, the example app and the service together).
+
+## An app's route
+
+APPROUTE says where the app in front is heard and hears from while no call is up. The shell sends it for an app that has taken over the phone keys (`override-phone`, [app-protocol.md](app-protocol.md#phone-keys)), and sends none again when that app leaves the front or the shell goes away.
+
+- **The hardware row** is the call's route if one is set; else the app's (handset or headset rows, as a call uses them, side tone included); else `appmic` or `alert` as before. While RING is on the app's route is not used: the ringer is never put in an earpiece.
+- **It is not a call.** The call stream gets nothing, the app's sound and microphone are not held for it, and MUTE does not apply.
+- **Changing it** with the microphone on writes silence again for 0.5 s while the new microphone settles.
+
+Tested in `test_appmic` (the rows, the ringer kept out of the earpiece, a call's route first, the settling) and `shell/tests/sound/mic-test.sh` (`phonekeys.script`: the simulator, a test app and the service together).
+
 ## The route table
 
 A route is: which codec to record from, which to play to, the echo control, and a list of mixer controls to set. The built-in table (`routes.c`) follows the daytime tests in [audio.md](audio.md): the handset is codec B (input B, output B), the headset is codec B (input A, output A), and the speakerphone is codec A (input A, output A) with the amplifier. The gains are the ones Yealink's firmware sets in each mode:
@@ -177,7 +209,7 @@ set Codec A Capture Source = 0
 ...
 ```
 
-There are four rows: handset, speaker, headset, and alert (the loudspeaker for ringing and on-hook tones, with both microphones switched off).
+There are five rows: handset, speaker, headset, alert (the loudspeaker for ringing and on-hook tones, with both microphones switched off), and appmic (alert with the base microphone on, for [an app's microphone](#an-apps-microphone)).
 
 A route that switches the amplifier on cannot set the loudspeaker's DAC gain above -6 dB or its output gain above -3 dB. A routes file that asks for more is told so in the log and gets those values.
 
@@ -289,7 +321,7 @@ Nothing else: no rate other than 16 kHz, no volume ramps, no routing logic. Rout
 
 Run on 2026-11-23. Nothing in this section touched the phone or any sound device; the phone's results follow it.
 
-`make -C audiod check`: 851 checks in eight unit tests, and 52 in the socket test, all passing (2026-11-25).
+`make -C audiod check`: nine unit tests and the socket test, all passing (2026-11-29, with the microphone for apps).
 
 | Test | What it shows |
 |---|---|
@@ -301,6 +333,8 @@ Run on 2026-11-23. Nothing in this section touched the phone or any sound device
 | `test_msg` | messages whole, a byte at a time, oversized, and to a peer that has stopped reading |
 | `test_appsnd` | an app's sound. The ring: only a sealed memfd of the right size is taken; every sample comes out once and in order, round the ring many times; a sound starts on a whole frame and a short one is not kept waiting; an app that scribbles on the ring is emptied, not believed; off the screen nothing is taken and what waited is dropped. The engine: volume 15 is the limit and each step is 2 dB; silence when the app stops; faded out within a frame for ringing, a tone and a call, and back after; never past the limit with a key sound on top |
 | `socket_test.py`, an app | the real daemon with a stand-in for the shell and an app: an unsealed ring is refused; writing starts the hardware and is taken at 16000 samples a second without running dry; a full-scale tone at volume 15 lands on the limit; while the phone rings the app's sound is taken and not played; paused, what waited is dropped and nothing is taken; the hardware idles 2 s after; when the shell's connection closes the ring is let go |
+| `test_appmic` | an app's microphone: the ring and the engine's rules ([above](#an-apps-microphone)) |
+| `socket_test.py`, an app's microphone | the real daemon with a WAV file as the microphone: written at 16000 samples a second, silence while it settles and while held, nothing on the loudspeaker, the ring let go when the shell goes |
 | `socket_test.py`, calls | the real daemon with a stand-in for baresip: 100 frames arrive 20.0 ms apart, numbered from 0; silence on hook, the microphone file off hook; three late answers are played as silence and counted; an old-version client is refused; tones, ringer and key sounds land in the loudspeaker file and the hardware goes idle after each, 2 s after the last key's |
 
 `sip/test/audiod-test.sh`, in the build container on another machine, through a throwaway Kamailio with password login:

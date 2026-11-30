@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The microphone for apps, with the audio service running on its file backend
+# (mic-test.sh starts it and checks the app's figures in the log afterwards).
+run mkdir -p simdata/installed && cp -r extra/mic extra/nomic extra/sneaky simdata/installed/
+waitstate audio up 3000
+key ok
+expect launcher
+key right
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid mic
+# the audio service has the ring and writes the microphone; the first half second is the microphone settling
+waitstate audio.mic 2 1000
+waitstate audio.mic.live 1 2000
+wait 1500
+shot shots/mic-live.png
+# 1: off and on again
+key 1
+waitstate audio.mic 1 500
+expectstate audio.mic.live 0
+key 1
+waitstate audio.mic 2 500
+waitstate audio.mic.live 1 2000
+# the handset lifted: the dialler takes the screen, the microphone is off at once
+hook off
+expect call
+waitstate audio.mic 1 500
+hook on
+expect app
+waitstate audio.mic 2 500
+waitstate audio.mic.live 1 2000
+# Home: off the screen, off
+key x 1000
+expect launcher
+waitstate audio.mic 1 500
+key ok
+expect app
+waitstate audio.mic 2 500
+wait 500
+key x
+waitscreen launcher 2000
+expectstate app none
+waitstate audio.mic 0 500
+# the same app without the permission: no ring, its MIC ignored
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid nomic
+wait 500
+expectstate audio.mic 0
+shot shots/mic-nomic.png
+key x
+waitscreen launcher 2000
+# one without the permission that tries anyway: MIC by hand, t48_mic_open(); still no ring, the microphone stays off
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid sneaky
+wait 1000
+expectstate audio.mic 0
+expectstate audio.mic.live 0
+shot shots/mic-sneaky.png
+key x
+waitscreen launcher 2000
+expectstate audio.mic 0

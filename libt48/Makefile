@@ -9,10 +9,10 @@ O ?= build
 CFLAGS ?= -O2
 CFLAGS += -std=gnu99 -Wall -Wextra -Wno-format-truncation -D_GNU_SOURCE -ffunction-sections -fdata-sections -Iinclude
 
-OBJ = $(O)/draw.o $(O)/image.o $(O)/json.o $(O)/app.o $(O)/ws.o $(O)/kbd.o $(O)/theme.o $(O)/ui.o $(O)/sound.o \
+OBJ = $(O)/draw.o $(O)/image.o $(O)/json.o $(O)/app.o $(O)/ws.o $(O)/kbd.o $(O)/theme.o $(O)/ui.o $(O)/sound.o $(O)/mic.o \
 	$(O)/fonts_gen.o $(O)/fonts_plex.o $(O)/fonts_figtree.o
 
-all: $(O)/libt48.a $(O)/examples/clock/clock $(O)/examples/fliptest/fliptest $(O)/examples/tones/tones $(O)/examples/lamps/lamps
+all: $(O)/libt48.a $(O)/examples/clock/clock $(O)/examples/fliptest/fliptest $(O)/examples/tones/tones $(O)/examples/lamps/lamps $(O)/examples/mic/mic
 
 $(O)/libt48.a: $(OBJ)
 	rm -f $@ && $(AR) rcs $@ $(OBJ)
@@ -38,6 +38,12 @@ $(O)/examples/tones/tones: examples/tones/tones.c $(O)/libt48.a examples/tones/m
 	@mkdir -p $(O)/examples/tones
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $< $(O)/libt48.a -lm
 	cp examples/tones/manifest.json $(O)/examples/tones/
+
+# the microphone (API level 7): a level meter
+$(O)/examples/mic/mic: examples/mic/mic.c $(O)/libt48.a examples/mic/manifest.json
+	@mkdir -p $(O)/examples/mic
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $< $(O)/libt48.a -lm
+	cp examples/mic/manifest.json $(O)/examples/mic/
 
 # the lamps (API level 5)
 $(O)/examples/lamps/lamps: examples/lamps/lamps.c $(O)/libt48.a examples/lamps/manifest.json

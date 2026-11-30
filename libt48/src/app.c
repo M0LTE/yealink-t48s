@@ -212,6 +212,33 @@ int t48_app_init(void)
 t48_surface *t48_screen(void) { return &screen; }
 int t48_has_touch(void) { return (hello_flags & T48_HELLO_TOUCH) != 0; }
 int t48_has_softkeys(void) { return (hello_flags & T48_HELLO_SOFTKEYS) != 0; }
+int t48_phone_keys(void) { return shell_api >= 7 && (hello_flags & T48_HELLO_PHONE) != 0; }
+
+void t48_audio_route(int route)
+{
+    struct t48_msg_route r = {(uint8_t)route, {0}};
+    if (shell_api >= 7) send_msg(T48_MSG_ROUTE, &r, sizeof r);
+}
+
+/* the ringing call (level 7), as the last CALL said */
+static char call_number[64], call_name[64];
+
+void t48_calls_take(int on)
+{
+    struct t48_msg_calls m = {(uint8_t)(on != 0), {0}};
+    if (shell_api >= 7) send_msg(T48_MSG_CALLS, &m, sizeof m);
+}
+const char *t48_call_number(void) { return call_number; }
+const char *t48_call_name(void) { return call_name; }
+
+static void call_do(int act, int route)
+{
+    struct t48_msg_call_do m = {(uint8_t)act, (uint8_t)route, {0}};
+    if (shell_api >= 7) send_msg(T48_MSG_CALL_DO, &m, sizeof m);
+}
+void t48_call_answer(int route) { call_do(T48_CALL_ANSWER, route); }
+void t48_call_reject(void) { call_do(T48_CALL_REJECT, 0); }
+void t48_call_ring(int on) { call_do(on ? T48_CALL_RING : T48_CALL_QUIET, 0); }
 int t48_fd(void) { return sock; }
 
 void t48_damage(int x, int y, int w, int h)
@@ -316,6 +343,16 @@ static int rx_event(t48_event *ev)
         if (type == T48_MSG_RESUME) { ev->type = T48_EV_RESUME; return 1; }
         if (type == T48_MSG_QUIT) { ev->type = T48_EV_QUIT; return 1; }
         if (type == T48_MSG_THEME) { theme_msg(p, len); ev->type = T48_EV_THEME; return 1; }
+        if (type == T48_MSG_CALL && len >= sizeof(struct t48_msg_call)) {
+            struct t48_msg_call c;
+            memcpy(&c, p, sizeof c);
+            c.number[sizeof c.number - 1] = c.name[sizeof c.name - 1] = 0;
+            snprintf(call_number, sizeof call_number, "%s", c.state == T48_CALL_RINGING ? c.number : "");
+            snprintf(call_name, sizeof call_name, "%s", c.state == T48_CALL_RINGING ? c.name : "");
+            ev->type = T48_EV_CALL;
+            ev->state = c.state == T48_CALL_RINGING;
+            return 1;
+        }
         /* anything else: from a newer shell, skip it */
     }
     return 0;
@@ -467,6 +504,9 @@ t48_surface *t48_flip(void)
     flip_draw = next;
     return &flip_s[flip_draw];
 }
+
+/* for the other parts of the library that speak to the shell (mic.c); not in t48.h */
+void t48_send_msg(int type, const void *payload, int len) { send_msg(type, payload, (size_t)len); }
 
 /* ---------- lamps (level 5) ---------- */
 

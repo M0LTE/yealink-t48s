@@ -3,6 +3,7 @@
 #   make            for this PC: build/t48-shell, build/t48-sim
 #   make check      run the simulator tests (pictures land in build/shots/; the T46S's are t46s-*.png); the last one needs ../audiod built too.
 #                   tests/small/ run as a T46S and tests/sip/ as a T48S, both with tests/small/fakesip.py for baresip
+#   make check-mic  only the microphone test, with what it needs built
 #   make CC=~/src-build/t48s/bin/armcc O=build-arm     for the phone (static, musl)
 #   make LIB=/path/to/libt48.a $(O)/t48-shell   against an installed libt48 (Buildroot)
 CC ?= cc
@@ -47,11 +48,16 @@ $(O)/apps: $(LIB) tests/crasher.c tests/crasher.json
 # more for tests/15-flip.script, 16-sound.script and 17-lamps.script, which install them themselves so the other
 # tests' launcher stays as it was: the flipping test, an app that speaks the protocol as level 2 did, the one that
 # plays notes, the one that sets the lamps (and the same again without the permission to), and the flipping test
-# again as an app that takes any size of screen (tests/small/04-apps.script)
-$(O)/extra: $(LIB) tests/level2.c tests/level2.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/*)
+# again as an app that takes any size of screen (tests/small/04-apps.script); and for tests/sound/mic.script an
+# app that tries to hear the microphone without the permission; for tests/sound/phonekeys.script an app that
+# takes over the phone keys, and the same without the permission
+$(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/*)
 	rm -rf $@ && mkdir -p $@/level2
 	cp -r ../libt48/$(O)/examples/fliptest $@/fliptest
 	cp -r ../libt48/$(O)/examples/tones $@/tones
+	cp -r ../libt48/$(O)/examples/mic $@/mic
+	cp -r ../libt48/$(O)/examples/mic $@/nomic
+	sed -i -e 's/"id": "mic"/"id": "nomic"/' -e 's/"name": "Microphone"/"name": "No microphone"/' -e 's/\["audio-in"\]/[]/' $@/nomic/manifest.json
 	cp -r ../libt48/$(O)/examples/lamps $@/lamps
 	cp -r ../libt48/$(O)/examples/lamps $@/nolamps
 	sed -i -e 's/"id": "lamps"/"id": "nolamps"/' -e 's/"name": "Lamps"/"name": "No lamps"/' -e 's/\["lamps"\]/[]/' $@/nolamps/manifest.json
@@ -59,6 +65,16 @@ $(O)/extra: $(LIB) tests/level2.c tests/level2.json $(wildcard ../libt48/example
 	sed -i -e 's/"id": "fliptest"/"id": "anyscreen"/' -e 's/"name": "Screen test"/"name": "Any screen"/' -e 's/"api": 3,/"api": 3, "screen": "any",/' $@/anyscreen/manifest.json
 	$(CC) $(CFLAGS) -o $@/level2/level2 tests/level2.c
 	cp tests/level2.json $@/level2/manifest.json
+	mkdir -p $@/sneaky
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/sneaky/sneaky tests/sneaky.c $(LIB)
+	cp tests/sneaky.json $@/sneaky/manifest.json
+	mkdir -p $@/phonekeys
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/phonekeys/phonekeys tests/phonekeys.c $(LIB)
+	cp tests/phonekeys.json $@/phonekeys/manifest.json
+	cp -r $@/phonekeys $@/nophonekeys
+	cp -r $@/phonekeys $@/phonekeysbusy
+	sed -i -e 's/"id": "phonekeys"/"id": "phonekeysbusy"/' -e 's/"name": "Phone keys"/"name": "Phone keys busy"/' -e 's/"default": "1"/"default": "0"/' $@/phonekeysbusy/manifest.json
+	sed -i -e 's/"id": "phonekeys"/"id": "nophonekeys"/' -e 's/"name": "Phone keys"/"name": "No phone keys"/' -e 's/\["override-phone"\]/[]/' $@/nophonekeys/manifest.json
 
 # feeds on disk for the app manager's tests
 $(O)/feeds: $(O)/apps tests/mkfeeds.sh ../sdk/t48-pack
@@ -108,7 +124,12 @@ check: all $(O)/apps $(O)/extra $(O)/feeds $(O)/test_dialplan $(O)/test_certs $(
 		kill $$fake; cat sim.log; [ $$r = 0 ] || exit 1; done
 	sh tests/feeds-trust.sh $(O)
 	sh tests/sound/sound-test.sh $(O)
+	sh tests/sound/mic-test.sh $(O)
 	@echo "all simulator tests passed"
+
+# the microphone test alone (it needs ../audiod, built for it): the launcher's apps and the test's own
+check-mic: all $(O)/apps $(O)/extra
+	sh tests/sound/mic-test.sh $(O)
 
 # the same against the real feed on the internet: installs hello, links and
 # waterfall, and starts them if RUNNER (such as qemu-arm) is given, as they
@@ -123,4 +144,4 @@ clean:
 	$(MAKE) -C ../libt48 clean
 
 FORCE:
-.PHONY: all check check-live clean FORCE
+.PHONY: all check check-mic check-live clean FORCE

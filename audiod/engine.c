@@ -84,6 +84,9 @@ void engine_set_route(struct engine *e, int route)
 	memset(&e->dc, 0, sizeof(e->dc));
 	memset(&e->lim, 0, sizeof(e->lim));
 	e->settle = route ? SETTLE_FRAMES : 0;
+	/* back on hook the hardware switches to the APPMIC row: its microphone thumps again */
+	if (!route && e->appmic)
+		e->appmic_settle = SETTLE_FRAMES;
 	/* a ringer that was sounding must not carry on into the new route */
 	if (e->alert_def && is_ring(e, e->alert_def)) {
 		e->alert_def = 0;
@@ -141,6 +144,44 @@ void engine_set_custom(struct engine *e, const int16_t *pcm, uint32_t n)
 void engine_set_call(struct engine *e, int up)
 {
 	e->call = !!up;
+}
+
+void engine_set_appmic(struct engine *e, int on)
+{
+	on = !!on;
+	if (on && !e->appmic) {
+		e->appmic_settle = SETTLE_FRAMES;
+		memset(&e->appmic_dc, 0, sizeof(e->appmic_dc));
+	}
+	e->appmic = on;
+}
+
+void engine_set_approute(struct engine *e, int route)
+{
+	if (route != T48AC_ROUTE_HANDSET && route != T48AC_ROUTE_HEADSET)
+		route = T48AC_ROUTE_NONE;
+	if (route == e->approute)
+		return;
+	e->approute = route;
+	/* another microphone, and its front end thumps as it comes on */
+	if (e->appmic) {
+		e->appmic_settle = SETTLE_FRAMES;
+		memset(&e->appmic_dc, 0, sizeof(e->appmic_dc));
+	}
+}
+
+int engine_appmic_frame(struct engine *e, const int16_t *mic_in, int16_t *out)
+{
+	if (!e->appmic)
+		return 0;
+	/* the DC filter learns all the time, so the offset is gone by the first frame the app hears */
+	memcpy(out, mic_in, FRAME * sizeof(int16_t));
+	dsp_dcblock(&e->appmic_dc, out, FRAME);
+	if (e->appmic_settle > 0) {
+		e->appmic_settle--;
+		return 0;
+	}
+	return !engine_appmic_held(e);
 }
 
 void engine_key(struct engine *e, int key)

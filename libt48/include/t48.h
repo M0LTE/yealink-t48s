@@ -259,6 +259,7 @@ enum {
     T48_EV_FD,         /* id: a watched descriptor is readable */
     T48_EV_THEME,      /* the owner changed the look (t48_theme_now): draw everything again */
     T48_EV_FLIPPED,    /* a t48_flip() is on the screen. frame: the screen's refreshes, counted; time_us: when */
+    T48_EV_CALL,       /* level 7: state 1, a call is ringing (t48_call_number, t48_call_name); 0, it has gone */
 };
 
 typedef struct t48_event {
@@ -362,6 +363,67 @@ int t48_sound_latency_us(void);
 int t48_sound_playing(void);                      /* 1: heard now. 0: held by a call, off the screen, or no audio service */
 unsigned t48_sound_dry(void);                     /* times the queue ran empty while playing: a count of gaps, and of sounds that ended */
 int t48_sound_rate(void);                         /* 16000 */
+
+/* ---------- microphone (level 7) ----------
+ *
+ * For an app whose manifest has the "audio-in" permission. The same format as
+ * sound: 16000 samples a second, one channel, signed 16-bit, from the
+ * microphone in the phone's base. Samples come through memory shared with the
+ * audio service.
+ *
+ *     if (t48_mic_open() == 0) n = t48_mic_read(samples, 320);
+ *
+ * The microphone is on from t48_mic_open() to t48_mic_close(), while the app
+ * is in front: off the screen nothing arrives, and it starts again by itself
+ * on return. A call pauses the app. In the simulator without an audio service
+ * nothing arrives. */
+int t48_mic_open(void);                           /* 0, or -1: no microphone for this app (no permission, or an older shell) */
+void t48_mic_close(void);
+/* Up to max samples that have arrived, without waiting. Returns how many (0:
+ * none yet), or -1 if the microphone is not open. */
+int t48_mic_read(int16_t *samples, int max);
+int t48_mic_available(void);                      /* how many t48_mic_read would give now */
+/* Wait until n samples have arrived or timeout_ms has passed. Returns how many there are. */
+int t48_mic_wait(int n, int timeout_ms);
+int t48_mic_live(void);                           /* 1: the microphone is heard now. 0: off, held, or no audio service */
+unsigned t48_mic_lost(void);                      /* samples lost to reading too slowly, since t48_mic_open */
+int t48_mic_rate(void);                           /* 16000 */
+
+/* ---------- the phone keys (level 7) ----------
+ *
+ * For an app whose manifest has the "override-phone" permission. While it is
+ * in front, lifting the handset and the phone keys come to it as key events
+ * instead of starting a call:
+ *
+ *     T48_KEY_HOOK      down: the handset lifted, up: put down
+ *     T48_KEY_SPEAKER, HEADSET, MUTE, HOLD, TRANSFER, REDIAL, MESSAGE    each press and release
+ *
+ * A handset already lifted when the app starts or comes back to the front is
+ * sent as T48_KEY_HOOK down. A pause means every phone key is up: anything
+ * the app was holding down because of one ends there. Home (a long press on
+ * X) and the volume keys are always the shell's.
+ *
+ * t48_audio_route() moves the app's sound and microphone to the handset or
+ * headset and back to the loudspeaker (T48_ROUTE_*). Off the screen they go
+ * back to the loudspeaker by themselves, and stay there until it asks again.
+ *
+ * Calls. A call that comes in does not pause the app. One that calls
+ * t48_calls_take(1) gets T48_EV_CALL, state 1, when one rings, and shows it
+ * however suits it, then answers or rejects it; the ringer is silent until
+ * t48_call_ring(1). Answering hands the screen to the phone for the call and
+ * pauses the app until it ends. T48_EV_CALL state 0 says it stopped ringing
+ * (answered, rejected, or the caller gave up). An app that has not called
+ * t48_calls_take(1) has every call rejected while it is in front: the caller
+ * hears busy, and the call list has it as missed. A radio, say, can wait for
+ * the end of a transmission before it shows the call. */
+int t48_phone_keys(void);                         /* 1: this app has the phone keys (permission, and a shell at level 7) */
+void t48_audio_route(int route);                  /* T48_ROUTE_SPEAKER, T48_ROUTE_HANDSET or T48_ROUTE_HEADSET */
+void t48_calls_take(int on);                      /* 1: this app shows incoming calls; 0: they are rejected (the default) */
+const char *t48_call_number(void);                /* the ringing call's number, "" if none */
+const char *t48_call_name(void);                  /* its name, "" if none */
+void t48_call_answer(int route);                  /* answer it, on T48_ROUTE_* */
+void t48_call_reject(void);                       /* turn it away: the caller hears busy */
+void t48_call_ring(int on);                       /* sound (1) or silence (0) the ringer */
 
 /* ---------- lamps (level 5) ----------
  *

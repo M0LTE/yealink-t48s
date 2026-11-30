@@ -47,6 +47,22 @@ enum t48ac_vol {
 #define T48AC_APP_DATA   4096
 #define T48AC_APP_BYTES  (T48AC_APP_DATA + T48AC_APP_FRAMES * 2)
 
+/* An app's microphone (docs/audiod.md). The shell makes the ring the
+ * service writes the base microphone into (struct t48_mic_ring, t48_proto.h):
+ * a memfd of T48AC_MIC_BYTES, sealed against changing size, with
+ * T48AC_MIC_FRAMES samples at T48AC_MIC_DATA. It hands the service the
+ * descriptor with MIC. */
+#define T48AC_MIC_FRAMES 8192	/* half a second */
+#define T48AC_MIC_DATA   4096
+#define T48AC_MIC_BYTES  (T48AC_MIC_DATA + T48AC_MIC_FRAMES * 2)
+
+enum t48ac_mic {
+	T48AC_MIC_GONE = 0,	/* no app has a microphone: the ring is let go */
+	T48AC_MIC_OFF  = 1,	/* nothing is written: not asked for, or off the screen */
+	T48AC_MIC_ON   = 2,	/* the base microphone is written, 20 ms at a time */
+	T48AC_MIC_COUNT
+};
+
 enum t48ac_app {
 	T48AC_APP_GONE   = 0,	/* no app has sound: the ring is let go */
 	T48AC_APP_PAUSED = 1,	/* off the screen: silent, and what was waiting is dropped */
@@ -102,6 +118,18 @@ enum t48ac_type {
 				 * (SCM_RIGHTS). That is the ring of a new
 				 * app, and replaces any other once it has
 				 * been checked. */
+	T48AC_MIC    = 10,	/* u8 t48ac_mic, then optional u8 ring: 1
+				 * when the descriptor of a new app's
+				 * microphone ring comes with this message
+				 * (SCM_RIGHTS), as for APP */
+	T48AC_APPROUTE = 11,	/* u8 t48ac_route: where the app in front is
+				 * heard and hears from while no call is up.
+				 * NONE or SPEAKER: the loudspeaker and the
+				 * base microphone, as before; HANDSET or
+				 * HEADSET: that route. For an app that has
+				 * taken over the phone keys (override-phone);
+				 * the shell sets NONE again when it leaves
+				 * the front. */
 
 	/* service to shell */
 	T48AC_STATE  = 0x81,	/* struct t48ac_state; sent in answer to HELLO
@@ -135,6 +163,11 @@ struct t48ac_state {
 	unsigned char app_sound;	/* 1 while an app's sound is being played */
 	unsigned char ringtone;		/* t48ac_ringtone the ringer plays (CUSTOM
 					 * only once a sound is loaded) */
+	unsigned char mic;		/* t48ac_mic, as last told */
+	unsigned char mic_live;		/* 1 while an app is being sent the
+					 * microphone (not held, not settling) */
+	unsigned char approute;		/* t48ac_route, as APPROUTE last set it:
+					 * NONE, HANDSET or HEADSET */
 };
 
 #define T48AC_HW_CAPTURE  1
@@ -154,5 +187,10 @@ struct t48ac_state {
  *    loudspeaker's limit. With a route set and nothing else on it, on that
  *    route. Calls win: while RING is on, a TONE plays, or a route is set
  *    with the call stream up, it is taken at the same rate and not played.
+ *  - An app's microphone: the base microphone, on hook only, through its own
+ *    row of the route table (loudspeaker as for alerts, base microphone on).
+ *    Never sent to a call. The first 0.5 s after it starts, and whenever
+ *    RING is on, a TONE plays or a route is set, it is silence at the same
+ *    rate. Off-hook audio for apps is not done yet.
  */
 #endif

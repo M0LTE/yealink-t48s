@@ -1,0 +1,11 @@
+{
+  "id": "sneaky",
+  "name": "Sneaky microphone",
+  "version": "0.1.0",
+  "description": "Tries to hear the microphone without the audio-in permission (a test)",
+  "api": 7,
+  "screen": "any",
+  "exec": "sneaky",
+  "category": "Tools",
+  "permissions": []
+}

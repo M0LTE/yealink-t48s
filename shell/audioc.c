@@ -80,11 +80,33 @@ void audioc_ring(int on, int ringtone, const char *custom)
     if (file >= 0) close(file);
 }
 void audioc_key(int ch) { send1(T48AC_KEY, ch); }
+void audioc_approute(int route) { send1(T48AC_APPROUTE, route); }
 /* An app's sound: whether it is in front, and with ring_fd its ring, which
  * travels as a descriptor beside the message. */
 void audioc_app(int what, int ring_fd)
 {
     unsigned char m[6] = {T48AC_APP, 0, 2, 0, (unsigned char)what, (unsigned char)(ring_fd >= 0)};
+    union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int))]; } cm;
+    struct iovec iov = {m, sizeof m};
+    struct msghdr mh = {.msg_iov = &iov, .msg_iovlen = 1};
+
+    if (fd < 0) return;
+    if (ring_fd >= 0) {
+        memset(&cm, 0, sizeof cm);
+        mh.msg_control = &cm;
+        mh.msg_controllen = sizeof cm;
+        cm.h.cmsg_level = SOL_SOCKET;
+        cm.h.cmsg_type = SCM_RIGHTS;
+        cm.h.cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(&cm.h), &ring_fd, sizeof(int));
+    }
+    if (sendmsg(fd, &mh, MSG_NOSIGNAL) != (ssize_t)sizeof m) drop("cannot send");
+}
+
+/* An app's microphone: on, off or gone, and with ring_fd its ring, as for APP */
+void audioc_mic(int what, int ring_fd)
+{
+    unsigned char m[6] = {T48AC_MIC, 0, 2, 0, (unsigned char)what, (unsigned char)(ring_fd >= 0)};
     union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int))]; } cm;
     struct iovec iov = {m, sizeof m};
     struct msghdr mh = {.msg_iov = &iov, .msg_iovlen = 1};

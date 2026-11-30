@@ -1,6 +1,6 @@
 # The app protocol
 
-API level 6. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
+API level 7. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
 
 ## What an app is given
 
@@ -15,6 +15,7 @@ The shell starts the app's program from inside the app's folder, as an unprivile
 | `T48_FONTS_FD` | level 2: number of an open file holding the shell's fonts (5 today), to map read-only. See [The theme](#the-theme) |
 | `T48_FLIP_FD` | level 3: number of an open file holding the flip buffers (6 today). See [Flipping](#flipping) |
 | `T48_SOUND_FD` | level 4, with the `audio-out` permission: number of an open file holding the sound ring (7 today). See [Sound](#sound) |
+| `T48_MIC_FD` | level 7, with the `audio-in` permission: number of an open file holding the microphone ring (8 today). See [Microphone](#microphone) |
 
 The app has no access to the framebuffer, the input devices or the sound hardware and does not need any.
 
@@ -43,7 +44,7 @@ Shell to app:
 
 | Type | Name | Payload |
 |---|---|---|
-| 1 | HELLO | `u16 api, u16 width, u16 height, u16 format (0 = XRGB8888), u32 stride, u32 size`, and from level 6 `u32 flags` (1: touch, 2: soft keys). Always first. An app takes as much of it as came: 16 bytes before level 6, 20 since. |
+| 1 | HELLO | `u16 api, u16 width, u16 height, u16 format (0 = XRGB8888), u32 stride, u32 size`, and from level 6 `u32 flags` (1: touch, 2: soft keys, 4 from level 7: this app has the [phone keys](#phone-keys)). Always first. An app takes as much of it as came: 16 bytes before level 6, 20 since. |
 | 2 | SETTING | `key=value` text, no terminator. One per setting in the manifest, before START. |
 | 3 | START | none. Map the buffer, answer READY, draw. |
 | 4 | KEY | `u16 code, u8 state (1 pressed, 0 released), u8 0`. To a level 3 app: `u16 code, u8 state, u8 0 x 5, u64 time` |
@@ -54,6 +55,7 @@ Shell to app:
 | 9 | THEME | level 2: the look, as below. Before START, and again whenever the owner changes it. |
 | 10 | FLIPINFO | level 3: `u16 count, u16 0, u32 size, u32 period`. Before START. See [Flipping](#flipping) |
 | 11 | FLIPPED | level 3: `u16 buffer, u16 0, u32 frame, u64 time`. The answer to FLIP |
+| 12 | CALL | level 7: `u8 state, u8 0 x 3, char number[64], char name[64]`. To an app that sent CALLS 1: 1 a call is ringing, 0 it has gone. See [Phone keys](#phone-keys) |
 
 App to shell:
 
@@ -66,6 +68,10 @@ App to shell:
 | 0x85 | FLIP | level 3: `u16 buffer, u16 0`. Show this flip buffer at the next refresh |
 | 0x86 | LAMPS | level 5: `u8 set, u8 release, u8 level[4]`. See [Lamps](#lamps) |
 | 0x87 | LAMP_PATTERN | level 5: `u8 mask, u8 flags, u16 count`, then `count` keys of `u16 ms, u8 level, u8 0` |
+| 0x88 | MIC | level 7: `u8 on, u8 0 x 3`. Start (1) or stop (0) the [microphone](#microphone) |
+| 0x89 | ROUTE | level 7: `u8 route, u8 0 x 3`. Where the app is heard and hears from: 0 the loudspeaker, 1 the handset, 2 the headset. See [Phone keys](#phone-keys) |
+| 0x8a | CALLS | level 7: `u8 on, u8 0 x 3`. 1: this app shows incoming calls itself ([Phone keys](#phone-keys)); 0, the default: they are turned away while it is in front |
+| 0x8b | CALL_DO | level 7: `u8 act, u8 route, u8 0 x 2`. For the call it is showing: 1 answer on `route` (as ROUTE), 2 reject (the caller hears busy), 3 sound the ringer, 4 silence it |
 
 Key codes: digits, `*` and `#` are their ASCII characters; up 0x100, down 0x101, left 0x102, right 0x103, OK 0x104, back 0x105. Level 3: the four soft keys of a phone that has them, left to right, 0x110 to 0x113.
 
@@ -128,6 +134,54 @@ u32 waiting     the app's: not 0 asks to be woken when rd moves
 With libt48: `t48_sound_open()`, then `t48_sound_write()` (waits for room) or `t48_sound_put()` and `t48_sound_free()` (never wait), `t48_sound_latency_us()`, `t48_sound_buffer()` for how much may wait (1024 samples unless told), `t48_sound_close()`. They do all of the above, the throwing away included, so an app need not look at `state`. `t48_resample()` turns 8000 to 96000 Hz, mono or stereo, into the ring's format in whole numbers: a mean when going down, a straight line going up. The smallest program that plays anything is [`libt48/examples/tones`](../libt48/examples/tones/tones.c).
 
 In the simulator there is no sound: writing keeps the right pace and the samples go nowhere. To hear or measure them, run `t48-audiod --spk out.wav` and give the simulator `--audio` with its control socket.
+
+## Microphone
+
+Level 7, for an app whose manifest has the `audio-in` permission. The phone's base microphone, in the format of [sound](#sound): 16000 samples a second, one channel, signed 16-bit. `T48_MIC_FD` is a ring in memory shared with the audio service ([audiod.md](audiod.md#an-apps-microphone)). Map all of it shared and writable.
+
+```
+u32 magic       0x4d383454 ("T48M")
+u32 rate        16000
+u32 frames      samples the ring holds: 8192
+u32 data        where the samples start, in bytes
+u32 wr          the service's: samples written
+u32 state       the service's: 0 off, 1 on, 2 held
+u32 waiting     the app's: not 0 asks to be woken when wr moves
+```
+
+- **To start:** send MIC 1. While the app is in front the service writes 320 samples every 20 ms at `data[wr % frames]` onwards and then adds 320 to `wr`, which counts up for ever and wraps at 2^32. MIC 0 stops it. A permission alone does not switch the microphone on.
+- **To read:** keep your own count of what you have read, and take what lies between it and `wr`. The service never waits for the app and never looks at what it has read: more than `frames` behind, and the oldest are gone.
+- **To wait:** set `waiting` to 1 and sleep in `futex(FUTEX_WAIT)` on `wr`, with a timeout. The service wakes it after each write.
+- **The base microphone,** with the loudspeaker as for an app's sound. Lifting the handset, Speaker and Headset start a call as they always do, and the app is paused, unless the app has taken over the [phone keys](#phone-keys): then ROUTE moves the microphone to the handset or headset.
+- **Settling.** The first 0.5 s after it comes on is silence while the microphone's front end settles, with `state` 2. The DC offset is taken off.
+- **Calls win.** While the phone rings or plays a tone, `state` is 2 and silence is written at the same rate.
+- **Off the screen,** from PAUSE on, nothing is written and `state` is 0. It starts again by itself on RESUME if the app had asked for it. `state` is also 0 when there is no audio service, as in the simulator.
+- **Never to a call.** What an app hears is not played or sent anywhere else.
+- **No `T48_MIC_FD`:** no permission, a shell older than level 7, or a kernel without memfd. MIC is then ignored.
+
+With libt48: `t48_mic_open()` (sends MIC 1), `t48_mic_read()` and `t48_mic_available()` (never wait), `t48_mic_wait()`, `t48_mic_live()` (state 1), `t48_mic_lost()` (samples lost by reading too slowly), `t48_mic_close()` (MIC 0). The smallest program that hears anything is [`libt48/examples/mic`](../libt48/examples/mic/mic.c), a level meter.
+
+In the simulator there is no microphone unless it is given an audio service: run `t48-audiod --mic in.wav` and give the simulator `--audio` with its control socket.
+
+## Phone keys
+
+Level 7, for an app whose manifest has the `override-phone` permission, while it is in front. HELLO's flag 4 says it has them; with libt48, `t48_phone_keys()`. The app takes priority over the phone: a radio in the middle of a transmission is never cut off by a call.
+
+- **The keys.** Lifting the handset and the phone keys come to the app as KEY, each press and release, in place of starting a call: `0x120` HOOK (press: the handset lifted; release: put down), `0x121` SPEAKER, `0x122` HEADSET, `0x123` MUTE, `0x124` HOLD, `0x125` TRANSFER, `0x126` REDIAL, `0x127` MESSAGE.
+- **The shell keeps** the volume keys and Home (a long press on X), which is how the owner leaves the app to make a call.
+- **Where the handset is.** After START and RESUME a handset already lifted is sent as a HOOK press. PAUSE means every phone key is up: anything the app did because one was down ends there.
+- **Leaving with the handset lifted** (Home, a crash) starts nothing: no dial tone until the handset has been put down and lifted again.
+- **ROUTE** moves the app's [sound](#sound) and [microphone](#microphone) to the handset or headset, and back to the loudspeaker. Off the screen they go back to the loudspeaker by themselves and stay there: an app that wants the handset again when it is back sends ROUTE again (a handset still lifted comes as a HOOK press). The ringer always uses the loudspeaker.
+- **Without the permission,** or for an app written for an older level, the keys start calls as always and ROUTE and CALLS are ignored (the shell logs it once).
+
+**Incoming calls.** A call that comes in while the app has the phone does not pause it.
+
+- **An app that sent CALLS 1** gets CALL, state 1, with who is calling, and shows it however suits it: a radio can wait for the end of a transmission. The ringer is silent until the app sends CALL_DO 3 (and 4 silences it again). CALL_DO 1 answers on the route given: the phone then takes the screen for the call and the app is paused until it ends. CALL_DO 2 rejects it: the caller hears busy (SIP 486). CALL, state 0, says it stopped ringing, whichever way.
+- **An app that did not** has the call rejected for it at once: the caller hears busy, and the call list has it as missed.
+- **If the app leaves the front** while a call it is showing still rings, the call becomes the phone's: on its screen, ringing, answered or declined as usual.
+- Do not disturb and Always forwarding come first, as without an app.
+
+With libt48: `t48_phone_keys()`; `T48_KEY_HOOK` and the others as key events; `t48_audio_route(T48_ROUTE_HANDSET)` (`T48_ROUTE_SPEAKER`, `T48_ROUTE_HEADSET`); `t48_calls_take(1)`, then `T48_EV_CALL` (state 1 ringing, 0 gone) with `t48_call_number()` and `t48_call_name()`, and `t48_call_answer(route)`, `t48_call_reject()`, `t48_call_ring(on)`. A radio, for example, keys its transmitter on HOOK pressed and releases it on HOOK released, with the handset's microphone, and shows a call once it is back to receive.
 
 ## Lamps
 
@@ -196,12 +250,12 @@ then for each family:
 
 The faces are, in order: 12 px fixed width, 15 px, 19 px, 19 px bold, 15 px fixed width, 26 px bold, 40 px bold, 104 px bold (digits, colon, dot, minus and space only). `glyphs` is the offset of 95 records, for ASCII 32 to 126: `i16 adv, w, h, xoff, yoff, u16 0, u32 off`. A glyph is `w` x `h` bytes of coverage (0 to 255), row by row, at `coverage + off`; draw it `xoff`, `yoff` from the pen and the top of the line, then move the pen `adv`.
 
-An app written for level 1 skips THEME and never looks at the font file: it keeps its own colours and B612. An app built with a level 2 libt48 runs on a level 1 shell as Switchboard. So `"api": 1` in the manifest is still right for an app that only follows the theme; ask for 2 only if the app cannot do without it. The same goes for level 3: an app that flips when it can and draws by DAMAGE when it cannot (`t48_flip_start()` gives NULL) may still say 1 or 2. And for level 4: an app that is content to be silent on an older phone (`t48_sound_open()` gives -1) need not ask for 4. Nor for 5, if it can do without lamps.
+An app written for level 1 skips THEME and never looks at the font file: it keeps its own colours and B612. An app built with a level 2 libt48 runs on a level 1 shell as Switchboard. So `"api": 1` in the manifest is still right for an app that only follows the theme; ask for 2 only if the app cannot do without it. The same goes for level 3: an app that flips when it can and draws by DAMAGE when it cannot (`t48_flip_start()` gives NULL) may still say 1 or 2. And for level 4: an app that is content to be silent on an older phone (`t48_sound_open()` gives -1) need not ask for 4. Nor for 5, if it can do without lamps, or 7 if it can do without the microphone (`t48_mic_open()` gives -1).
 
 ## Life of an app
 
 1. The shell sends HELLO, the settings, THEME, START. The app answers READY and sends its first DAMAGE. An app that has not answered within 5 seconds is killed.
-2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are never sent.
+2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are not sent, except to an app that has taken them over, which gets all but Volume ([Phone keys](#phone-keys), level 7).
 3. PAUSE arrives when the owner goes Home or a call takes the screen. Its sound stops at that moment, and its [lamps](#lamps) go back to the phone. The app should stop drawing, close network connections and forget any keys it thinks are held. One second later (or at once if it sends PAUSED) it is frozen with SIGSTOP. RESUME follows a SIGCONT; the shell repaints the whole screen from the buffer at that moment, so an app whose picture is still right has nothing to send.
 4. QUIT means go. An app still there after one second is killed. An app may also just exit when it is finished: exit status 0 returns to the launcher quietly, anything else (or a crash) shows the owner a message.
 5. An app that stops reading its socket for so long that the shell cannot queue more events is killed.
@@ -234,5 +288,5 @@ An installed app is a folder holding `manifest.json`, the program and an icon. T
 - `name`, `version` and `description` are shown to the owner; `t48-pack` (in the SDK) needs `name` and `version`, and copies `description` into the feed.
 - `category`: one of `General`, `Games`, `Radio`, `Tools`, `Media`, as written. The app manager groups apps by it ([apps.md](apps.md)); without one the app is General. `t48-pack` refuses any other value and copies it into the feed. Older firmware ignores it.
 - `icon` is a binary PPM (P6) up to 96 x 96 for now; without one the launcher shows the name's first letter. PNG will follow when libt48 can read it.
-- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `network` is not enforced yet.
+- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `override-phone` is enforced: without it the app gets no [phone keys](#phone-keys). `network` is not enforced yet.
 - `settings`: each has a `key`, a `label`, a `type` (`text`, `number`, `bool` or `password`) and a `default`, and reaches the app as a SETTING message. The value is the manifest's default unless the owner has changed it in Settings, App settings ([settings.md](settings.md#an-apps-settings)), which keeps it in `/data/config/apps/<id>.conf`.

@@ -82,6 +82,7 @@ while True:
                 msg, buf = json.loads(rest[:int(n)]), rest[int(n) + 1:]
                 send(c, response=True, ok=True, token=msg.get("token", ""), data="")
                 what, arg = msg.get("command"), msg.get("params") or ""
+                print(f"fakesip: {what} {arg}", file=sys.stderr, flush=True)
                 if what == "dial" and refuse is not None:
                     call = new_call("outgoing", arg)
                     calls.pop(call["id"])

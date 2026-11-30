@@ -285,6 +285,132 @@ def app_tests():
     check(850 < short < 900, "the short sound: 2000 Hz at %.0f (want 879: half scale at volume 15)" % short)
 
 
+class AppMic:
+    """An app's microphone ring (a memfd sealed against changing size, as the
+    shell makes it), handed to the service on the control socket, and the
+    app's side of it: it reads, and never writes anything but `waiting`."""
+    FRAMES, DATA = 8192, 4096
+
+    def __init__(self, d, sealed=True):
+        self.fd = os.memfd_create("t48-mic", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        os.ftruncate(self.fd, self.DATA + self.FRAMES * 2)
+        if sealed:
+            fcntl.fcntl(self.fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+        self.m = mmap.mmap(self.fd, self.DATA + self.FRAMES * 2)
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.connect(os.path.join(d.dir, "ctl.sock"))
+        self.s.sendall(struct.pack("<HHH", 1, 2, 1))   # HELLO
+        self.rd = 0
+
+    def tell(self, what, with_ring=False):
+        msg = struct.pack("<HHBB", 10, 2, what, 1 if with_ring else 0)   # MIC, and whether a ring comes with it
+        if with_ring:
+            socket.send_fds(self.s, [msg], [self.fd])
+        else:
+            self.s.sendall(msg)
+
+    def field(self, k):
+        """magic, rate, frames, data, wr, state"""
+        return struct.unpack_from("<I", self.m, 4 * k)[0]
+
+    def read(self):
+        """Everything that has arrived since the last read."""
+        wr = self.field(4)
+        n = min((wr - self.rd) & 0xffffffff, self.FRAMES)
+        out = []
+        for k in range(n):
+            i = (wr - n + k) % self.FRAMES
+            out.append(struct.unpack_from("<h", self.m, self.DATA + 2 * i)[0])
+        self.rd = wr
+        return out
+
+    def close(self):
+        self.s.close()
+
+
+def mic_tests():
+    print("== an app's microphone")
+    tmp = tempfile.mkdtemp(prefix="audiod-appmic-")
+    wav = os.path.join(tmp, "mic.wav")
+    write_wav(wav, [x + 4000 for x in sine(700, 6000, 16000)])   # with a DC offset, which the app does not get
+    d = Daemon("appmic", wav)
+    bad = AppMic(d, sealed=False)
+    bad.tell(2, with_ring=True)
+    time.sleep(0.1)
+    check("mic=none" in d.ctl(), "a ring that is not sealed is refused")
+    bad.close()
+    m = AppMic(d)
+    m.tell(1, with_ring=True)
+    time.sleep(0.1)
+    st = d.ctl()
+    check("mic=off" in st and "idle" in st and m.field(0) == 0x4d383454 and m.field(2) == 8192,
+          "the ring is taken, its header written; off, nothing runs")
+    m.tell(2)
+    time.sleep(0.25)
+    t0, w0 = time.monotonic(), m.field(4)
+    st = d.ctl()
+    check("mic=on" in st and "running" in st and "live" not in st, "on: the hardware runs; the first half second is not live")
+    first = m.read()
+    check(max(abs(x) for x in first) == 0 and m.field(5) == 2, "while the microphone settles the app gets silence, told held")
+    time.sleep(1.5)
+    t1, w1 = time.monotonic(), m.field(4)
+    rate = (w1 - w0) / (t1 - t0)
+    check(15000 < rate < 17000, "written at %.0f samples a second (want 16000)" % rate)
+    got = m.read()[-8000:]
+    a = amp(got, 700)
+    check(5700 < a < 6100 and abs(sum(got) / len(got)) < 200, "then the microphone, DC taken off (700 Hz at %.0f, want 6000)" % a)
+    check("mic=on,live" in d.ctl() and m.field(5) == 1, "the shell and the app are told it is live")
+    # calls win
+    d.ctl("ring", "1")
+    time.sleep(0.2)
+    m.read()
+    time.sleep(0.5)
+    held = m.read()
+    check(max(abs(x) for x in held) == 0 and m.field(5) == 2 and len(held) > 7000,
+          "ringing: silence at the same rate, the app told held")
+    d.ctl("ring", "0")
+    time.sleep(0.3)
+    m.read()
+    time.sleep(0.3)
+    check(amp(m.read(), 700) > 5000, "ringing over: the microphone again")
+    # a route set: the call's, and silence to the app; back on hook it settles again
+    d.ctl("route", "handset")
+    time.sleep(0.2)
+    m.read()
+    time.sleep(0.5)
+    check(max(abs(x) for x in m.read()) == 0, "a route set: silence to the app")
+    m.read()
+    d.ctl("route", "none")
+    after = []
+    for _ in range(12):
+        time.sleep(0.1)
+        after += m.read()
+    lead = next((i for i, x in enumerate(after) if x), len(after))
+    check(lead >= 24 * FRAME, "back on hook: silence while it settles again (%d samples, want 8000 or more)" % lead)
+    check(amp(after[-4000:], 700) > 5000, "and then the microphone")
+    # off: nothing more written, the hardware idle after it lingers
+    m.tell(1)
+    time.sleep(0.1)
+    w = m.field(4)
+    time.sleep(0.3)
+    check(m.field(4) == w and m.field(5) == 0 and "mic=off" in d.ctl(), "off: nothing is written, the app told off")
+    time.sleep(0.5)
+    check("idle" in d.ctl(), "off: the hardware goes idle")
+    # the shell goes: the ring is let go
+    m.tell(2)
+    time.sleep(0.1)
+    m.close()
+    time.sleep(0.2)
+    check("mic=none" in d.ctl() and m.field(5) == 0, "the shell's connection closes: the microphone is closed")
+    log, played = d.stop()
+    shutil.rmtree(tmp)
+    line = [l for l in log.splitlines() if "app microphone closed" in l]
+    print("  log: " + (line[0] if line else "(no summary line)"))
+    check(bool(line), "the log has the microphone's figures")
+    worst = max(amp(played[i:i + 1600], 700) for i in range(0, len(played) - 1600, 800))
+    check(worst < 30, "nothing of the microphone reached the loudspeaker (700 Hz at %.0f at most)" % worst)
+
+
 def ringtone_tests():
     print("== ringtones")
     d = Daemon("ringtone")
@@ -335,6 +461,7 @@ def ringtone_tests():
 def main():
     ringtone_tests()
     app_tests()
+    mic_tests()
     if fails:
         return 1
     tmp = tempfile.mkdtemp(prefix="audiod-mic-")

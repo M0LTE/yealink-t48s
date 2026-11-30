@@ -69,6 +69,13 @@ struct route routes[ROUTE_ROWS] = {
 			{ "Codec B Sidetone Volume", 18 }, { "Codec B Sidetone Switch", 1 },
 			{ "Codec B Output A Playback Switch", 1 } },
 	},
+	[ROUTE_APPMIC] = {
+		/* the alert row with the base microphone on, at the speakerphone's
+		 * gains: an app listening on hook. No echo control (nothing is
+		 * sent anywhere a person hears it back). Not tried on a phone yet. */
+		.name = "appmic", .cap_dev = 0, .play_dev = 0, .echo = ECHO_NONE, .amp = 1,
+		.nctl = 17, .ctl = { QUIET_B, MIC_B(0, 1, 5), MIC_A(1, 48), SPEAKER_OUT },
+	},
 };
 
 static char *trim(char *s)
@@ -84,7 +91,7 @@ static char *trim(char *s)
 
 /*
  * The file:
- *   [handset]              one of: alert handset speaker headset
+ *   [handset]              one of: alert handset speaker headset appmic
  *   capture 0              ALSA device to record from
  *   playback 0             ALSA device to play to
  *   echo none              or: switch (voice switching), aec (echo canceller, docs/aec.md)
