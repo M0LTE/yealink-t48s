@@ -99,8 +99,14 @@ expectstate settings.sub radio-club
 shot shots/apps-sources.png
 key ok
 expectstate settings.page storeapp
-expectstate settings.rows 7
+expectstate settings.rows 8
+expectstate settings.row Install
 shot shots/apps-source-detail.png
+# the other feed that has it, offered too, as a testing feed would be
+key down
+expectstate settings.row Install_from_extras
+key up
+expectstate settings.row Install
 
 # ---- installed from the first feed that has it, and it stays with that feed ----
 key ok
@@ -113,6 +119,13 @@ run grep -q "^demo file://.*/simdata/radio-club/index.json$" simdata/state/app-s
 expectstate store.demo installed
 run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install lark >/dev/null
 run grep -q "^lark file://.*/simdata/extras/index.json$" simdata/state/app-sources
+# Install from a feed other than the first that has it: kite from extras (1.2.0), not the club's 1.0.0
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state --from extras install kite >/dev/null
+run grep -q "^kite file://.*/simdata/extras/index.json$" simdata/state/app-sources && grep -q '"version": "1.2.0"' simdata/installed/kite/manifest.json
+run ! ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state --from extras install demo 2>simdata/err
+run grep -q "demo is installed: remove it first" simdata/err
+run ! ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state --from nowhere install lark 2>simdata/err
+run grep -q "no feed called nowhere" simdata/err
 run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state check > simdata/check
 run grep -qx "Up to date, 2 feeds not reached" simdata/check
 

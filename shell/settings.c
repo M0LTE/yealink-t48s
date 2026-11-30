@@ -50,7 +50,7 @@ enum { F_DISABLED = 1, F_PASSWORD = 2, F_DIGITS = 4, F_IP = 8, F_DANGER = 16, F_
 enum action { A_NONE, A_SET_TZ, A_REFRESH, A_INSTALL, A_UPDATE, A_REMOVE, A_OPEN, A_APP_DEFAULTS, A_FEED_REMOVE, A_UPDATE_ALL,
               A_SSH, A_WEB, A_DOOR_OPEN, A_DOOR_SHOW, A_DOOR_CLOSE, A_FORGET_KEYS, A_ACCOUNT_REMOVE, A_SET_THEME,
               A_UPD_CHANNEL, A_UPD_CHECK, A_UPD_INSTALL, A_UPD_KERNEL, A_UPD_RESTART,
-              A_FW_BACKUP, A_FW_INSTALL, A_FW_RESTORE, A_KEYTEST, A_DND, A_CERT_REMOVE };
+              A_FW_BACKUP, A_FW_INSTALL, A_FW_RESTORE, A_KEYTEST, A_DND, A_CERT_REMOVE, A_INSTALL_FROM };
 
 struct row {
     int kind, flags;
@@ -521,6 +521,8 @@ static int fw_status(void)
     return changed;
 }
 
+static char job_from[64];   /* t48-app --from: the feed the next install is from, or "" */
+
 static int job_start(int kind, const char *cmd, const char *arg)
 {
     int p[2];
@@ -533,6 +535,9 @@ static int job_start(int kind, const char *cmd, const char *arg)
         for (int fd = 3; fd < 256; fd++) close(fd);
         signal(SIGPIPE, SIG_DFL);
         if (kind == J_FIRMWARE) execl(fw_tool(), "t48-install", "--machine", cmd, (char *)NULL);
+        else if (job_from[0])
+            execl("/proc/self/exe", "t48-app", "--machine", "--apps", opt.apps, "--config", opt.config, "--data", opt.data,
+                  "--state", opt.state, "--from", job_from, cmd, arg, (char *)NULL);
         else execl("/proc/self/exe", "t48-app", "--machine", "--apps", opt.apps, "--config", opt.config, "--data", opt.data,
                    "--state", opt.state, cmd, arg, (char *)NULL);
         _exit(127);
@@ -705,7 +710,8 @@ int settings_reaped(pid_t pid, int status)
     return 1;
 }
 
-static void change_app(enum action act, const char *id)
+/* from: install from that feed (by name), not the first that has it; NULL for the usual */
+static void change_app(enum action act, const char *id, const char *from)
 {
     const struct store_app *a = store_find(id);
     const char *cmd = act == A_REMOVE ? "remove" : act == A_UPDATE ? "update" : "install";
@@ -714,7 +720,10 @@ static void change_app(enum action act, const char *id)
     if (!strcmp(app_id(), id)) app_quit();
     snprintf(job.verb, sizeof job.verb, "%s", act == A_REMOVE ? "removed" : act == A_UPDATE ? "updated" : "installed");
     snprintf(job.name, sizeof job.name, "%s", a ? a->name : id);
-    if (job_start(J_CHANGE, cmd, id) < 0) { message("Not started", "Could not run the installer"); return; }
+    snprintf(job_from, sizeof job_from, "%s", from ? from : "");
+    int started = job_start(J_CHANGE, cmd, id);
+    job_from[0] = 0;
+    if (started < 0) { message("Not started", "Could not run the installer"); return; }
     memset(&ov, 0, sizeof ov);
     ov.kind = O_BUSY;
     ov.percent = -1;
@@ -1451,7 +1460,17 @@ static void build_storeapp(const char *id)
     snprintf(title, sizeof title, "%s", a ? a->name : m ? m->name : id);
     if (!a) { snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, store_state == ST_LOADING ? "Loading" : "Not in the feed"); return; }
     int inst = strcmp(a->have, "-") != 0, update = !strcmp(a->state, "update");
-    if (!strcmp(a->state, "available")) add_action("Install", A_INSTALL, id);
+    if (!strcmp(a->state, "available")) {
+        add_action("Install", A_INSTALL, id);
+        /* in more than one feed: Install takes the first; these the others, as for a testing feed */
+        char also[200], *save = NULL;
+        snprintf(also, sizeof also, "%s", a->also);
+        for (char *f = strtok_r(also, ",", &save); f; f = strtok_r(NULL, ",", &save)) {
+            char label[96];
+            snprintf(label, sizeof label, "Install from %s", f);
+            snprintf(add_action(label, A_INSTALL_FROM, id)->def, sizeof rows[0].def, "%s", f);
+        }
+    }
     if (update) add_action("Update", A_UPDATE, id);
     if (inst) add_action("Open", A_OPEN, id);
     if (inst && m && m->nsettings) snprintf(add_menu("Settings", P_APPCONF, "")->arg, sizeof rows[0].arg, "%s", id);
@@ -1753,10 +1772,11 @@ static void do_action(const struct row *r)
         break;
     case A_REFRESH: store_refresh(); break;
     case A_INSTALL:
-    case A_UPDATE: change_app((enum action)r->target, r->arg); break;
+    case A_UPDATE: change_app((enum action)r->target, r->arg, NULL); break;
+    case A_INSTALL_FROM: change_app(A_INSTALL, r->arg, r->def); break;
     case A_UPDATE_ALL:
         for (int i = 0; i < nstore; i++)
-            if (!strcmp(store[i].state, "update")) { change_app(A_UPDATE, store[i].id); break; }
+            if (!strcmp(store[i].state, "update")) { change_app(A_UPDATE, store[i].id, NULL); break; }
         break;
     case A_REMOVE: {
         const struct store_app *a = store_find(r->arg);
@@ -1908,7 +1928,7 @@ static void do_action(const struct row *r)
 static void confirmed(enum action act, const char *arg)
 {
     switch (act) {
-    case A_REMOVE: change_app(act, arg); break;
+    case A_REMOVE: change_app(act, arg, NULL); break;
     case A_FEED_REMOVE:
         if (feeds_remove(feed_removing) < 0) { message("Not removed", strerror(errno)); break; }
         logmsg("settings: feed removed");
