@@ -23,7 +23,7 @@ Open **Apps**, then the last tile, **Get apps** (also Settings, Apps; and the Ap
 
 ## Feeds
 
-Issue [#81](https://github.com/M0LTE/yealink-t48s/issues/81). The official feed, `https://m0lte.github.io/yealink-t48s-apps/index.json` from [M0LTE/yealink-t48s-apps](https://github.com/M0LTE/yealink-t48s-apps), is built in, always first, and cannot be removed. Up to seven more are added by URL under Settings, Apps, Feeds, or on the web setup page's Apps page, and removed there; eight in all.
+Issue [#81](https://github.com/M0LTE/yealink-t48s/issues/81). The official feed, `https://m0lte.github.io/yealink-t48s-apps/main/index.json` from [M0LTE/yealink-t48s-apps](https://github.com/M0LTE/yealink-t48s-apps), is built in, always first, and cannot be removed. Firmware before 2026-11-30 has `https://m0lte.github.io/yealink-t48s-apps/index.json` built in instead; the apps repository publishes the same feed at both, so those phones carry on. Apps installed from the official feed are recorded as `official`, not by address, so they keep their updates after the move. Up to seven more are added by URL under Settings, Apps, Feeds, or on the web setup page's Apps page, and removed there; eight in all. The apps repository also publishes a Testing feed, `https://m0lte.github.io/yealink-t48s-apps/testing/index.json`, with new versions of apps; it is an added feed like any other, so an app takes testing versions only if it was installed from it.
 
 | | | |
 |---|---|---|

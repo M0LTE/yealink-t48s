@@ -306,7 +306,7 @@ int config_main(int argc, char **argv);                                    /* th
 
 /* ---------- the app manager (pkg.c): the t48-app command ---------- */
 
-#define T48_DEFAULT_FEED "https://m0lte.github.io/yealink-t48s-apps/index.json"
+#define T48_DEFAULT_FEED "https://m0lte.github.io/yealink-t48s-apps/main/index.json"
 int pkg_main(int argc, char **argv);
 const char *pkg_default_feed(void);
 
