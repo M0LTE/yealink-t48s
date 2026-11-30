@@ -100,7 +100,7 @@ Until #6 reports, a null backend and a file backend let SIP and the phone UI go 
 
 **Decision: a folder with a `manifest.json`, an icon and one static program that speaks the app protocol. Any language.** Issues [#20](https://github.com/M0LTE/yealink-t48s/issues/20), [#22](https://github.com/M0LTE/yealink-t48s/issues/22).
 
-The manifest gives: id, name, version, API level, what to run, permissions (`network`, `audio-out`, `audio-in`, `lamps`, `override-phone`), and a list of settings (key, label, type, default) that the shell shows with its normal settings screens. A package is that folder as a tar.gz with the extension `.t48app`.
+The manifest gives: id, name, version, API level, what to run, permissions (`network`, `audio-out`, `audio-in`, `lamps`, `override-phone`, `serial`), and a list of settings (key, label, type, default) that the shell shows with its normal settings screens. A package is that folder as a tar.gz with the extension `.t48app`.
 
 ### Screen and input
 
@@ -176,13 +176,15 @@ Planned, not scheduled:
 
 - **Keyboards** ([#62](https://github.com/M0LTE/yealink-t48s/issues/62)): USB HID, with key presses passed to the app as text and key codes, UK and US layouts. For the terminal and packet radio apps.
 - **Hubs**, so a keyboard and a stick or a serial device can be in at once.
-- **USB serial for apps** ([#74](https://github.com/M0LTE/yealink-t48s/issues/74)): drivers for FTDI, CP210x, CH34x and CDC-ACM, and a way for an app to be given a port, likely a manifest permission as for audio. FTDI ports get `latency_timer` set to 1, which real-time audio over serial needs. For: a NinoTNC (packet radio), a KV4P HT (an SA818 radio with rig control and audio on one link), an MMDVM hotspot, radios running Radio Foundry firmware, and a DVStick for AMBE transcoding (DMR, Fusion).
+- **USB serial for apps** ([#74](https://github.com/M0LTE/yealink-t48s/issues/74)): done, below. For: a NinoTNC (packet radio), a KV4P HT (an SA818 radio with rig control and audio on one link), an MMDVM hotspot, radios running Radio Foundry firmware, and a DVStick for AMBE transcoding (DMR, Fusion).
 
 Settled 2026-11-29: controller 1 has a companion OHCI at 0x80410000 beside its EHCI (the EHCI's HCSPARAMS says one companion; the OHCI's HcRevision is 0x110 and its HcFmInterval 0x2EDF at reset). A full-speed device, as most serial chips are, was handed to it by the EHCI. The kernel now drives it (`generic-ohci`, sharing interrupt 17 with the EHCI), so full-speed devices need no hub. The FTDI, CH34x, CP210x, PL2303 and CDC-ACM drivers are built in (`kernel6/usb.config`): the OHCI and all five cost 29,264 bytes of the T48S's flash kernel, leaving 253,951 of the 2.5 MB slot. Modules on the system image would come out of step with the kernel, which is updated on its own (install.md).
 
-Tested 2026-11-29 on a live start from a stick: a PL2303 adapter (067b:2303) came up on the OHCI at 12 Mbit/s as `/dev/ttyUSB0`, took baud rate changes and wrote. Swapped for a stick and back in the same boot, each went to its own controller every time: the stick to the EHCI at 480 Mbit/s once the adapter was out, the adapter to the OHCI again once the stick was out. Nothing has been read back through an adapter yet, and FTDI, CH34x, CP210x and CDC-ACM devices have not been plugged in.
+Tested 2026-11-29 on a live start from a stick: a PL2303 adapter (067b:2303) came up on the OHCI at 12 Mbit/s as `/dev/ttyUSB0`, took baud rate changes and wrote. Swapped for a stick and back in the same boot, each went to its own controller every time: the stick to the EHCI at 480 Mbit/s once the adapter was out, the adapter to the OHCI again once the stick was out. Tested 2026-11-30 on an installed T48S, through an app: an FTDI FT232R (0403:6001) with TX joined to RX came up on the OHCI, and everything sent at 9600 baud came back. CH34x, CP210x and CDC-ACM devices have not been plugged in.
 
-Still to do for apps: the port is root's alone (`0600`), so an app needs the manifest permission that gives it a port; and `latency_timer` set to 1 on FTDI ports.
+For apps (API level 8): the ports stay root's alone (`0600`). An app with the `serial` permission is told what is plugged in and asks for a port by id; the shell, which runs as root, opens it raw and exclusive, sets an FTDI adapter's latency timer to 1 ms, and passes the open port over the app's socket ([app-protocol.md](app-protocol.md#serial-ports)). This keeps to how the shell grants everything else, as open files handed over (the screen, the sound ring), not as access to `/dev`; the shell knows which app has which port; and nothing else can open a port an app has. A port belongs to the app that has it, and an app runs only while it is open, so leaving the app closes the port: a TNC that keeps listening during a call would need a service that owns the port, which can come later behind the same messages.
+
+The shell looks for ports twice a second, in `/sys/class/tty`, and knows each by its name and the inode of its node there. The kernel makes a new node for each device, so an adapter put back, or another put in its place, between two looks is a new port with a new id, though its name is the same.
 
 ## 4. Configuration, patchability and safety
 

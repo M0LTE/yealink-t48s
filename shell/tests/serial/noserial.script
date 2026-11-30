@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The same app without the serial permission (--app noports), with the FTDI in:
+# it is told of no port, and asking for one by id is refused, the log saying so once.
+expect app
+waitlog ports: started, shell has serial ports
+wait 1200
+run ! grep -q 'ports: port ' sim.log
+key 9
+waitlog asked for a serial port without the serial permission: refused
+waitlog ports: open 1 failed: Permission denied
+key 9
+waitlog ports: open 1 failed: Permission denied
+run test "$(grep -c 'asked for a serial port without the serial permission' sim.log)" = 1
+run ! grep -q 'has port' sim.log
+key x
+waitscreen launcher 2000

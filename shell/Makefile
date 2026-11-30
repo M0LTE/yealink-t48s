@@ -13,7 +13,7 @@ CFLAGS ?= -O2
 AUDIOD_INCLUDE ?= ../audiod/include
 CFLAGS += -std=gnu99 -Wall -Wextra -Wno-format-truncation -D_GNU_SOURCE -ffunction-sections -fdata-sections -I../libt48/include -I$(AUDIOD_INCLUDE)
 LIB ?= ../libt48/$(O)/libt48.a
-SRC = main.c ui.c fit.c app.c manifest.c phone.c contacts.c sipc.c audioc.c leds.c backlight.c be_fb.c be_sim.c config.c settings.c pkg.c watch.c keytest.c dialplan.c certs.c names.c
+SRC = main.c ui.c fit.c app.c manifest.c phone.c contacts.c sipc.c audioc.c leds.c backlight.c be_fb.c be_sim.c config.c settings.c pkg.c watch.c keytest.c dialplan.c certs.c names.c ports.c
 # what About shows; Buildroot passes it in, as its copy of the source has no git
 T48_VERSION ?= $(shell git describe --always --dirty 2>/dev/null)
 ifneq ($(T48_VERSION),)
@@ -50,8 +50,9 @@ $(O)/apps: $(LIB) tests/crasher.c tests/crasher.json
 # plays notes, the one that sets the lamps (and the same again without the permission to), and the flipping test
 # again as an app that takes any size of screen (tests/small/04-apps.script); and for tests/sound/mic.script an
 # app that tries to hear the microphone without the permission; for tests/sound/phonekeys.script an app that
-# takes over the phone keys, and the same without the permission
-$(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/*)
+# takes over the phone keys, and the same without the permission; for tests/serial/, the serial ports app and the
+# same without the permission
+$(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/* ../libt48/examples/ports/*)
 	rm -rf $@ && mkdir -p $@/level2
 	cp -r ../libt48/$(O)/examples/fliptest $@/fliptest
 	cp -r ../libt48/$(O)/examples/tones $@/tones
@@ -63,6 +64,9 @@ $(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.
 	sed -i -e 's/"id": "lamps"/"id": "nolamps"/' -e 's/"name": "Lamps"/"name": "No lamps"/' -e 's/\["lamps"\]/[]/' $@/nolamps/manifest.json
 	cp -r ../libt48/$(O)/examples/fliptest $@/anyscreen
 	sed -i -e 's/"id": "fliptest"/"id": "anyscreen"/' -e 's/"name": "Screen test"/"name": "Any screen"/' -e 's/"api": 3,/"api": 3, "screen": "any",/' $@/anyscreen/manifest.json
+	cp -r ../libt48/$(O)/examples/ports $@/ports
+	cp -r ../libt48/$(O)/examples/ports $@/noports
+	sed -i -e 's/"id": "ports"/"id": "noports"/' -e 's/"name": "Serial ports"/"name": "No serial ports"/' -e 's/\["serial"\]/[]/' $@/noports/manifest.json
 	$(CC) $(CFLAGS) -o $@/level2/level2 tests/level2.c
 	cp tests/level2.json $@/level2/manifest.json
 	mkdir -p $@/sneaky
@@ -125,6 +129,7 @@ check: all $(O)/apps $(O)/extra $(O)/feeds $(O)/test_dialplan $(O)/test_certs $(
 	sh tests/feeds-trust.sh $(O)
 	sh tests/sound/sound-test.sh $(O)
 	sh tests/sound/mic-test.sh $(O)
+	sh tests/serial/serial-test.sh $(O)
 	@echo "all simulator tests passed"
 
 # the microphone test alone (it needs ../audiod, built for it): the launcher's apps and the test's own

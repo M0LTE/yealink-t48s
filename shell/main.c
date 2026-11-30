@@ -1061,6 +1061,7 @@ const char *shell_state(const char *key)
     if (!strcmp(key, "app")) return app_states[app_state()];
     if (!strcmp(key, "appid")) return app_id()[0] ? app_id() : "-";
     if (!strcmp(key, "phonekeys")) return app_phone_keys() ? "1" : "0";
+    if (!strcmp(key, "ports")) return ports_shown();
     if (!strcmp(key, "flip")) return app_flip() >= 0 ? "on" : "off";
     if (!strncmp(key, "lamp.", 5)) return leds_shown(key + 5);
     if (!strncmp(key, "soft", 4) && key[4] >= '1' && key[4] <= '4' && !key[5]) return bar_state(key[4] - '1');

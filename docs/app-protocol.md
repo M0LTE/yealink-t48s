@@ -1,6 +1,6 @@
 # The app protocol
 
-API level 7. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
+API level 8. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
 
 ## What an app is given
 
@@ -18,6 +18,8 @@ The shell starts the app's program from inside the app's folder, as an unprivile
 | `T48_MIC_FD` | level 7, with the `audio-in` permission: number of an open file holding the microphone ring (8 today). See [Microphone](#microphone) |
 
 The app has no access to the framebuffer, the input devices or the sound hardware and does not need any.
+
+**Serial ports.** Level 8, with the `serial` permission: USB serial adapters are passed over the socket when the app asks for one. See [Serial ports](#serial-ports).
 
 **USB sticks.** Each FAT or exFAT stick in the socket is at `/run/media/NAME`, read-only: NAME is the volume label with anything but `A-Za-z0-9._-` made `_`, leading `._-` and trailing `_` dropped; or the device (`sda1`) when that leaves nothing or another stick has that label. It appears within a second of going in and goes when it is taken out, so list `/run/media` again when you need it rather than once at start. No permission is needed.
 
@@ -56,6 +58,8 @@ Shell to app:
 | 10 | FLIPINFO | level 3: `u16 count, u16 0, u32 size, u32 period`. Before START. See [Flipping](#flipping) |
 | 11 | FLIPPED | level 3: `u16 buffer, u16 0, u32 frame, u64 time`. The answer to FLIP |
 | 12 | CALL | level 7: `u8 state, u8 0 x 3, char number[64], char name[64]`. To an app that sent CALLS 1: 1 a call is ringing, 0 it has gone. See [Phone keys](#phone-keys) |
+| 13 | PORT | level 8: `u16 id, u8 present, u8 interface, u16 vid, u16 pid, char name[16], char driver[16], char manufacturer[32], char product[32], char serial[32]`. A serial port came (present 1) or went (0). See [Serial ports](#serial-ports) |
+| 14 | PORT_OPENED | level 8: `u16 id, u16 result`. The answer to PORT_OPEN; with result 0 the open port comes with it |
 
 App to shell:
 
@@ -72,6 +76,7 @@ App to shell:
 | 0x89 | ROUTE | level 7: `u8 route, u8 0 x 3`. Where the app is heard and hears from: 0 the loudspeaker, 1 the handset, 2 the headset. See [Phone keys](#phone-keys) |
 | 0x8a | CALLS | level 7: `u8 on, u8 0 x 3`. 1: this app shows incoming calls itself ([Phone keys](#phone-keys)); 0, the default: they are turned away while it is in front |
 | 0x8b | CALL_DO | level 7: `u8 act, u8 route, u8 0 x 2`. For the call it is showing: 1 answer on `route` (as ROUTE), 2 reject (the caller hears busy), 3 sound the ringer, 4 silence it |
+| 0x8c | PORT_OPEN | level 8: `u16 id, u16 0`. Give me this serial port |
 
 Key codes: digits, `*` and `#` are their ASCII characters; up 0x100, down 0x101, left 0x102, right 0x103, OK 0x104, back 0x105. Level 3: the four soft keys of a phone that has them, left to right, 0x110 to 0x113.
 
@@ -207,6 +212,19 @@ With libt48: `t48_lamp()`, `t48_lamps_set()`, `t48_lamp_pattern()`, `t48_lamp_fa
 
 What it costs on the T48S: a lamp at a level between off and full takes 0.5% of the processor, three at different levels 1%, 2% at worst. A pattern on three lamps takes the shell 1% more; fifty LAMPS a second, 2%.
 
+## Serial ports
+
+Level 8, for an app whose manifest has the `serial` permission and that answered READY with 8 or more. These are USB serial adapters in the phone's socket: FTDI, CH340 and CH341, CP210x, PL2303, and CDC-ACM devices such as STM32 and RP2040 boards. They are root's alone on the phone, so the shell opens one for the app and passes it over.
+
+- **What is plugged in.** After READY the shell sends a PORT for each port, and another whenever one comes or goes; it looks twice a second. A port's `id` is not used again while the shell runs, so one taken out and put back has a new id, even when it is back before the shell next looks. Choose a port by what it is (`vid` and `pid`, `product`, `serial`), not by `name`: names follow the order things were plugged in. Strings are NUL padded and empty when the device does not say.
+- **Getting one.** Send PORT_OPEN with its id. PORT_OPENED answers at once, with `result` 0 and the open port passed with it on the socket as `SCM_RIGHTS`, or 1 (no port has that id now), 2 (it would not open) or 3 (no `serial` permission). Read the socket with `recvmsg`, not `read`, or the port is lost. The port is opened only when asked for: opening raises DTR on most adapters, and that resets many boards.
+- **What it is.** An ordinary terminal: raw, 8 bits, no parity, one stop bit, the modem lines ignored, blocking, at the speed it had. Set the speed and anything else with termios. Nobody else can open it while the app has it (`TIOCEXCL`). On an FTDI adapter the shell sets the latency timer to 1 ms, from 16, for audio over serial.
+- **When it goes.** The port is the app's until the app closes it or exits. Taken out, reads return 0 or an error, and a PORT says it went.
+- **Calls and Home** leave the port alone: a paused app keeps it, and is frozen with it open.
+- Without the permission no PORT is sent and PORT_OPEN is answered 3.
+
+With libt48: `t48_ports()` gives the list, kept up to date as `T48_EV_PORT` comes; `t48_port_open()` asks and waits for the answer, and gives the port or -1; `t48_ports_ok()` is 0 on an older shell. [`libt48/examples/ports`](../libt48/examples/ports/ports.c) lists the ports, opens one and shows what it sends. In the simulator the ports are whatever `T48_SYS` and `T48_DEV` point at; `tests/serial/` makes stand-ins from pseudo-terminals ([shell.md](shell.md#the-simulator)).
+
 ## The theme
 
 The owner picks one of three themes (Settings, Screen, Theme, or the web setup page: [design](design/README.md)). The shell tells each app which in a THEME message before START, and again at once when it changes; an app that is frozen finds the message waiting ahead of RESUME. An app that takes its colours from it looks like the rest of the phone. With libt48 that is `t48_theme_now()`, the event `T48_EV_THEME` (draw everything again), and nothing else: the fonts, the keyboard and the `t48_ui_*` parts follow by themselves.
@@ -288,5 +306,5 @@ An installed app is a folder holding `manifest.json`, the program and an icon. T
 - `name`, `version` and `description` are shown to the owner; `t48-pack` (in the SDK) needs `name` and `version`, and copies `description` into the feed.
 - `category`: one of `General`, `Games`, `Radio`, `Tools`, `Media`, as written. The app manager groups apps by it ([apps.md](apps.md)); without one the app is General. `t48-pack` refuses any other value and copies it into the feed. Older firmware ignores it.
 - `icon` is a binary PPM (P6) up to 96 x 96 for now; without one the launcher shows the name's first letter. PNG will follow when libt48 can read it.
-- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `override-phone` is enforced: without it the app gets no [phone keys](#phone-keys). `network` is not enforced yet.
+- `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `override-phone` is enforced: without it the app gets no [phone keys](#phone-keys). `serial` is enforced: without it the app is told of no [serial port](#serial-ports) and given none. `network` is not enforced yet.
 - `settings`: each has a `key`, a `label`, a `type` (`text`, `number`, `bool` or `password`) and a `default`, and reaches the app as a SETTING message. The value is the manifest's default unless the owner has changed it in Settings, App settings ([settings.md](settings.md#an-apps-settings)), which keeps it in `/data/config/apps/<id>.conf`.
