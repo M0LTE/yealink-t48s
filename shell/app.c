@@ -55,7 +55,7 @@ static struct {
     int mic_fd;               /* its microphone ring (level 7), ours to hand to the audio service; -1: it has no microphone */
     int mic_told;             /* what the audio service was last told: T48AC_MIC_*, -1: nothing, it has not got the ring */
     int mic_want;             /* the app has asked for the microphone (MIC 1); 2: asked without the permission, and the log says so */
-    int phone;                /* 1: it may have the phone keys (level 8, the "override-phone" permission); 2: it sent ROUTE without, and the log says so */
+    int phone;                /* 1: it may have the phone keys (level 7, the "override-phone" permission); 2: it sent ROUTE without, and the log says so */
     int route;                /* T48_ROUTE_* it asked for */
     int route_told;           /* what the audio service was last told: T48AC_ROUTE_*, -1: nothing since it (re)connected */
     int calls;                /* it shows incoming calls itself (CALLS 1) */
@@ -179,14 +179,14 @@ void app_sound_link(void)
     mic_sync();
 }
 
-/* ---------- the phone keys (level 8) ---------- */
+/* ---------- the phone keys (level 7) ---------- */
 
 /* Does the app have the hook, Speaker, Headset and Mute now? Only with the
- * permission, only one that knows level 8, and only in front: a call ringing
+ * permission, only one that knows level 7, and only in front: a call ringing
  * pauses it, which gives them back. */
 int app_phone_keys(void)
 {
-    return app.state == APP_RUNNING && app.phone == 1 && app.api >= 8;
+    return app.state == APP_RUNNING && app.phone == 1 && app.api >= 7;
 }
 
 /* Tell the audio service where the app in front is heard (APPROUTE): what it
@@ -214,7 +214,7 @@ int app_takes_calls(void) { return app_phone_keys() && app.calls; }
 void app_call_notify(int ringing, const char *number, const char *name)
 {
     struct t48_msg_call c;
-    if (app.state == APP_NONE || app.api < 8) return;
+    if (app.state == APP_NONE || app.api < 7) return;
     memset(&c, 0, sizeof c);
     c.state = ringing ? T48_CALL_RINGING : T48_CALL_GONE;
     snprintf(c.number, sizeof c.number, "%s", number ? number : "");

@@ -3,7 +3,7 @@
   "name": "Phone keys",
   "version": "0.1.0",
   "description": "Takes over the handset and the phone keys, and shows incoming calls (a test)",
-  "api": 8,
+  "api": 7,
   "screen": "any",
   "exec": "phonekeys",
   "category": "Tools",

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* An app that takes over the phone keys (level 8, the "override-phone"
+/* An app that takes over the phone keys (level 7, the "override-phone"
  * permission), for tests/sound/phonekeys.script; mic-test.sh checks what it
  * logs, and the shell's and the audio service's logs. The same program
  * without the permission is "nophonekeys". It logs whether it has the phone

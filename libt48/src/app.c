@@ -212,21 +212,21 @@ int t48_app_init(void)
 t48_surface *t48_screen(void) { return &screen; }
 int t48_has_touch(void) { return (hello_flags & T48_HELLO_TOUCH) != 0; }
 int t48_has_softkeys(void) { return (hello_flags & T48_HELLO_SOFTKEYS) != 0; }
-int t48_phone_keys(void) { return shell_api >= 8 && (hello_flags & T48_HELLO_PHONE) != 0; }
+int t48_phone_keys(void) { return shell_api >= 7 && (hello_flags & T48_HELLO_PHONE) != 0; }
 
 void t48_audio_route(int route)
 {
     struct t48_msg_route r = {(uint8_t)route, {0}};
-    if (shell_api >= 8) send_msg(T48_MSG_ROUTE, &r, sizeof r);
+    if (shell_api >= 7) send_msg(T48_MSG_ROUTE, &r, sizeof r);
 }
 
-/* the ringing call (level 8), as the last CALL said */
+/* the ringing call (level 7), as the last CALL said */
 static char call_number[64], call_name[64];
 
 void t48_calls_take(int on)
 {
     struct t48_msg_calls m = {(uint8_t)(on != 0), {0}};
-    if (shell_api >= 8) send_msg(T48_MSG_CALLS, &m, sizeof m);
+    if (shell_api >= 7) send_msg(T48_MSG_CALLS, &m, sizeof m);
 }
 const char *t48_call_number(void) { return call_number; }
 const char *t48_call_name(void) { return call_name; }
@@ -234,7 +234,7 @@ const char *t48_call_name(void) { return call_name; }
 static void call_do(int act, int route)
 {
     struct t48_msg_call_do m = {(uint8_t)act, (uint8_t)route, {0}};
-    if (shell_api >= 8) send_msg(T48_MSG_CALL_DO, &m, sizeof m);
+    if (shell_api >= 7) send_msg(T48_MSG_CALL_DO, &m, sizeof m);
 }
 void t48_call_answer(int route) { call_do(T48_CALL_ANSWER, route); }
 void t48_call_reject(void) { call_do(T48_CALL_REJECT, 0); }

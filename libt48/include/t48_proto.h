@@ -20,11 +20,11 @@
  * 5 added the lamps (LAMPS, LAMP_PATTERN), for an app with the "lamps" permission.
  * 6 added screens of other sizes: HELLO's flags, and the screen's own size for an
  * app whose manifest says "screen": "any". An older app takes the HELLO it knows.
- * 7 added the microphone (the mic ring, MIC), for an app with the "audio-in" permission.
- * 8 added the phone keys (HOOK, SPEAKER, HEADSET, MUTE, HOLD, TRANSFER, REDIAL and
+ * 7 added the microphone (the mic ring, MIC), for an app with the "audio-in" permission;
+ * and the phone keys (HOOK, SPEAKER, HEADSET, MUTE, HOLD, TRANSFER, REDIAL and
  * MESSAGE as KEY), ROUTE, and incoming calls shown by the app (CALLS, CALL,
  * CALL_DO), for an app with the "override-phone" permission. */
-#define T48_API_LEVEL 8
+#define T48_API_LEVEL 7
 
 /* The shell starts the app with these in its environment. */
 #define T48_ENV_SOCKET "T48_SOCKET_FD"   /* number of the socket file descriptor */
@@ -55,7 +55,7 @@ struct t48_msg_hdr {
 #define T48_MSG_THEME 9     /* level 2: struct t48_msg_theme; before START, and whenever the owner changes the look */
 #define T48_MSG_FLIPINFO 10 /* level 3: struct t48_msg_flipinfo; before START */
 #define T48_MSG_FLIPPED 11  /* level 3: struct t48_msg_flipped: the answer to FLIP */
-#define T48_MSG_CALL 12     /* level 8: struct t48_msg_call: a call is ringing, or has gone (to an app that sent CALLS 1) */
+#define T48_MSG_CALL 12     /* level 7: struct t48_msg_call: a call is ringing, or has gone (to an app that sent CALLS 1) */
 
 /* app to shell */
 #define T48_MSG_READY 0x81   /* struct t48_msg_ready; the answer to START */
@@ -67,9 +67,9 @@ struct t48_msg_hdr {
 #define T48_MSG_LAMP_PATTERN 0x87  /* level 5: struct t48_msg_lamp_pattern, then its keys: the shell fades these lamps by itself */
 
 #define T48_MSG_MIC 0x88           /* level 7: struct t48_msg_mic: start or stop the microphone */
-#define T48_MSG_ROUTE 0x89         /* level 8: struct t48_msg_route: where the app is heard and hears from */
-#define T48_MSG_CALLS 0x8a         /* level 8: struct t48_msg_calls: the app shows incoming calls itself, or not */
-#define T48_MSG_CALL_DO 0x8b       /* level 8: struct t48_msg_call_do: answer or reject the ringing call, ring or not */
+#define T48_MSG_ROUTE 0x89         /* level 7: struct t48_msg_route: where the app is heard and hears from */
+#define T48_MSG_CALLS 0x8a         /* level 7: struct t48_msg_calls: the app shows incoming calls itself, or not */
+#define T48_MSG_CALL_DO 0x8b       /* level 7: struct t48_msg_call_do: answer or reject the ringing call, ring or not */
 
 #define T48_FORMAT_XRGB8888 0  /* one 32-bit word per pixel, 0x00RRGGBB */
 
@@ -85,7 +85,7 @@ struct t48_msg_hello {
 #define T48_HELLO_V1_SIZE 16   /* the message before level 6 */
 #define T48_HELLO_TOUCH 1      /* the screen takes touches */
 #define T48_HELLO_SOFTKEYS 2   /* there are four soft keys under the screen (T48_KEY_SOFT1 to 4) */
-#define T48_HELLO_PHONE 4      /* level 8: this app has the phone keys ("override-phone") */
+#define T48_HELLO_PHONE 4      /* level 7: this app has the phone keys ("override-phone") */
 
 struct t48_msg_ready {
     uint16_t api;       /* the API level the app was written for */
@@ -311,7 +311,7 @@ struct t48_msg_mic {
     uint8_t pad[3];
 };
 
-/* The phone keys, routes and calls (level 8), for an app whose manifest has
+/* The phone keys, routes and calls (level 7), for an app whose manifest has
  * the "override-phone" permission. While it is in front, lifting the handset
  * and the Speaker, Headset, Mute, Hold, Transfer, Redial and Message keys come
  * to it as KEY (T48_KEY_HOOK and on, below) instead of starting a call; Home
@@ -383,14 +383,14 @@ struct t48_msg_rect {
 #define T48_KEY_SOFT2 0x111
 #define T48_KEY_SOFT3 0x112
 #define T48_KEY_SOFT4 0x113
-#define T48_KEY_HOOK 0x120     /* level 8, "override-phone": press, the handset lifted; release, put down */
-#define T48_KEY_SPEAKER 0x121  /* level 8, "override-phone": the Speaker key */
-#define T48_KEY_HEADSET 0x122  /* level 8, "override-phone": the Headset key */
-#define T48_KEY_MUTE 0x123     /* level 8, "override-phone": the Mute key */
-#define T48_KEY_HOLD 0x124     /* level 8, "override-phone": the Hold key */
-#define T48_KEY_TRANSFER 0x125 /* level 8, "override-phone": the Transfer key */
-#define T48_KEY_REDIAL 0x126   /* level 8, "override-phone": the Redial key */
-#define T48_KEY_MESSAGE 0x127  /* level 8, "override-phone": the Message key */
+#define T48_KEY_HOOK 0x120     /* level 7, "override-phone": press, the handset lifted; release, put down */
+#define T48_KEY_SPEAKER 0x121  /* level 7, "override-phone": the Speaker key */
+#define T48_KEY_HEADSET 0x122  /* level 7, "override-phone": the Headset key */
+#define T48_KEY_MUTE 0x123     /* level 7, "override-phone": the Mute key */
+#define T48_KEY_HOLD 0x124     /* level 7, "override-phone": the Hold key */
+#define T48_KEY_TRANSFER 0x125 /* level 7, "override-phone": the Transfer key */
+#define T48_KEY_REDIAL 0x126   /* level 7, "override-phone": the Redial key */
+#define T48_KEY_MESSAGE 0x127  /* level 7, "override-phone": the Message key */
 
 #define T48_TOUCH_UP 0
 #define T48_TOUCH_DOWN 1

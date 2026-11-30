@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# An app that takes over the phone keys (level 8, override-phone), with the audio
+# An app that takes over the phone keys (level 7, override-phone), with the audio
 # service on its file backend and tests/small/fakesip.py for baresip (mic-test.sh
 # starts both and checks the logs afterwards).
 run mkdir -p simdata/installed && cp -r extra/phonekeys extra/nophonekeys extra/phonekeysbusy simdata/installed/

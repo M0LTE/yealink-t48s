@@ -1,6 +1,6 @@
 # The app protocol
 
-API level 8. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
+API level 7. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
 
 ## What an app is given
 
@@ -44,7 +44,7 @@ Shell to app:
 
 | Type | Name | Payload |
 |---|---|---|
-| 1 | HELLO | `u16 api, u16 width, u16 height, u16 format (0 = XRGB8888), u32 stride, u32 size`, and from level 6 `u32 flags` (1: touch, 2: soft keys, 4 from level 8: this app has the [phone keys](#phone-keys)). Always first. An app takes as much of it as came: 16 bytes before level 6, 20 since. |
+| 1 | HELLO | `u16 api, u16 width, u16 height, u16 format (0 = XRGB8888), u32 stride, u32 size`, and from level 6 `u32 flags` (1: touch, 2: soft keys, 4 from level 7: this app has the [phone keys](#phone-keys)). Always first. An app takes as much of it as came: 16 bytes before level 6, 20 since. |
 | 2 | SETTING | `key=value` text, no terminator. One per setting in the manifest, before START. |
 | 3 | START | none. Map the buffer, answer READY, draw. |
 | 4 | KEY | `u16 code, u8 state (1 pressed, 0 released), u8 0`. To a level 3 app: `u16 code, u8 state, u8 0 x 5, u64 time` |
@@ -55,7 +55,7 @@ Shell to app:
 | 9 | THEME | level 2: the look, as below. Before START, and again whenever the owner changes it. |
 | 10 | FLIPINFO | level 3: `u16 count, u16 0, u32 size, u32 period`. Before START. See [Flipping](#flipping) |
 | 11 | FLIPPED | level 3: `u16 buffer, u16 0, u32 frame, u64 time`. The answer to FLIP |
-| 12 | CALL | level 8: `u8 state, u8 0 x 3, char number[64], char name[64]`. To an app that sent CALLS 1: 1 a call is ringing, 0 it has gone. See [Phone keys](#phone-keys) |
+| 12 | CALL | level 7: `u8 state, u8 0 x 3, char number[64], char name[64]`. To an app that sent CALLS 1: 1 a call is ringing, 0 it has gone. See [Phone keys](#phone-keys) |
 
 App to shell:
 
@@ -69,9 +69,9 @@ App to shell:
 | 0x86 | LAMPS | level 5: `u8 set, u8 release, u8 level[4]`. See [Lamps](#lamps) |
 | 0x87 | LAMP_PATTERN | level 5: `u8 mask, u8 flags, u16 count`, then `count` keys of `u16 ms, u8 level, u8 0` |
 | 0x88 | MIC | level 7: `u8 on, u8 0 x 3`. Start (1) or stop (0) the [microphone](#microphone) |
-| 0x89 | ROUTE | level 8: `u8 route, u8 0 x 3`. Where the app is heard and hears from: 0 the loudspeaker, 1 the handset, 2 the headset. See [Phone keys](#phone-keys) |
-| 0x8a | CALLS | level 8: `u8 on, u8 0 x 3`. 1: this app shows incoming calls itself ([Phone keys](#phone-keys)); 0, the default: they are turned away while it is in front |
-| 0x8b | CALL_DO | level 8: `u8 act, u8 route, u8 0 x 2`. For the call it is showing: 1 answer on `route` (as ROUTE), 2 reject (the caller hears busy), 3 sound the ringer, 4 silence it |
+| 0x89 | ROUTE | level 7: `u8 route, u8 0 x 3`. Where the app is heard and hears from: 0 the loudspeaker, 1 the handset, 2 the headset. See [Phone keys](#phone-keys) |
+| 0x8a | CALLS | level 7: `u8 on, u8 0 x 3`. 1: this app shows incoming calls itself ([Phone keys](#phone-keys)); 0, the default: they are turned away while it is in front |
+| 0x8b | CALL_DO | level 7: `u8 act, u8 route, u8 0 x 2`. For the call it is showing: 1 answer on `route` (as ROUTE), 2 reject (the caller hears busy), 3 sound the ringer, 4 silence it |
 
 Key codes: digits, `*` and `#` are their ASCII characters; up 0x100, down 0x101, left 0x102, right 0x103, OK 0x104, back 0x105. Level 3: the four soft keys of a phone that has them, left to right, 0x110 to 0x113.
 
@@ -165,7 +165,7 @@ In the simulator there is no microphone unless it is given an audio service: run
 
 ## Phone keys
 
-Level 8, for an app whose manifest has the `override-phone` permission, while it is in front. HELLO's flag 4 says it has them; with libt48, `t48_phone_keys()`. The app takes priority over the phone: a radio in the middle of a transmission is never cut off by a call.
+Level 7, for an app whose manifest has the `override-phone` permission, while it is in front. HELLO's flag 4 says it has them; with libt48, `t48_phone_keys()`. The app takes priority over the phone: a radio in the middle of a transmission is never cut off by a call.
 
 - **The keys.** Lifting the handset and the phone keys come to the app as KEY, each press and release, in place of starting a call: `0x120` HOOK (press: the handset lifted; release: put down), `0x121` SPEAKER, `0x122` HEADSET, `0x123` MUTE, `0x124` HOLD, `0x125` TRANSFER, `0x126` REDIAL, `0x127` MESSAGE.
 - **The shell keeps** the volume keys and Home (a long press on X), which is how the owner leaves the app to make a call.
@@ -255,7 +255,7 @@ An app written for level 1 skips THEME and never looks at the font file: it keep
 ## Life of an app
 
 1. The shell sends HELLO, the settings, THEME, START. The app answers READY and sends its first DAMAGE. An app that has not answered within 5 seconds is killed.
-2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are not sent, except to an app that has taken them over, which gets all but Volume ([Phone keys](#phone-keys), level 8).
+2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are not sent, except to an app that has taken them over, which gets all but Volume ([Phone keys](#phone-keys), level 7).
 3. PAUSE arrives when the owner goes Home or a call takes the screen. Its sound stops at that moment, and its [lamps](#lamps) go back to the phone. The app should stop drawing, close network connections and forget any keys it thinks are held. One second later (or at once if it sends PAUSED) it is frozen with SIGSTOP. RESUME follows a SIGCONT; the shell repaints the whole screen from the buffer at that moment, so an app whose picture is still right has nothing to send.
 4. QUIT means go. An app still there after one second is killed. An app may also just exit when it is finished: exit status 0 returns to the launcher quietly, anything else (or a crash) shows the owner a message.
 5. An app that stops reading its socket for so long that the shell cannot queue more events is killed.
