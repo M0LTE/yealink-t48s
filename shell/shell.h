@@ -496,6 +496,25 @@ const uint32_t *app_pixels(void);
 int app_w(void);                           /* the size of its picture: the screen's, or APP_W x APP_H */
 int app_h(void);
 
+/* ---------- USB serial ports for the app (ports.c, level 8) ---------- */
+
+#define PORTS_MAX 8
+struct shell_port {
+    int id;                 /* 0: a free slot */
+    int present;            /* plugged in now */
+    int told;               /* what the running app was last told: 1 present, 0 nothing or gone */
+    int iface;
+    unsigned vid, pid;
+    unsigned long long node;   /* its sysfs node's inode: a new one is a new device under the same name */
+    char name[16], driver[16], manufacturer[32], product[32], serial[32];
+};
+int ports_scan(void);                      /* look in sysfs: 1 if a port came or went */
+struct shell_port *ports_all(void);        /* PORTS_MAX of them */
+void ports_drop_gone(void);                /* forget ports that went and that the app has been told of */
+void ports_untell(void);                   /* a new app: it has been told of nothing */
+int ports_open(int id, int *result);       /* an open port, or -1; result T48_PORT_* either way */
+const char *ports_shown(void);             /* "ttyUSB0,ttyACM0", or "-" */
+
 /* from app.c back to the shell */
 void shell_app_damage(int x, int y, int w, int h);
 int shell_app_flip(void);                  /* the app has flipped: 1 if it is in front and the buffer should be shown */

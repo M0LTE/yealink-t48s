@@ -260,6 +260,7 @@ enum {
     T48_EV_THEME,      /* the owner changed the look (t48_theme_now): draw everything again */
     T48_EV_FLIPPED,    /* a t48_flip() is on the screen. frame: the screen's refreshes, counted; time_us: when */
     T48_EV_CALL,       /* level 7: state 1, a call is ringing (t48_call_number, t48_call_name); 0, it has gone */
+    T48_EV_PORT,       /* level 8: a serial port came (state 1) or went (state 0). id: the port's (t48_ports) */
 };
 
 typedef struct t48_event {
@@ -451,6 +452,35 @@ void t48_lamp_pattern(unsigned mask, const struct t48_lamp_key *key, int n, int 
 void t48_lamp_fade(unsigned mask, int level, int ms);    /* to that level over ms */
 void t48_lamp_pulse(unsigned mask, int level, int ms);   /* to that level at once, then down to dark over ms */
 void t48_lamps_release(unsigned mask);            /* back to the phone: mute, message waiting and so on */
+
+/* ---------- serial ports (level 8) ----------
+ *
+ * USB serial adapters plugged into the phone, for an app whose manifest has
+ * the "serial" permission (docs/app-protocol.md#serial-ports):
+ *
+ *     const t48_port *p;
+ *     int n = t48_ports(&p);                 // what is plugged in now
+ *     int fd = t48_port_open(p[0].id);       // an ordinary terminal, raw, 8N1
+ *
+ * The list is kept up to date as T48_EV_PORT comes: read it again after one.
+ * Choose a port by what it is (vid and pid, product, serial), not by name: the
+ * names follow the order they were plugged in. Set the speed with termios
+ * (cfsetspeed, tcsetattr), read it from t48_poll with t48_watch_fd, and close
+ * it when done. Taken out, reads return 0 or an error and T48_EV_PORT says it
+ * went. */
+typedef struct t48_port {
+    int id;
+    unsigned vid, pid;       /* USB vendor and product */
+    int iface;               /* the USB interface, for a device with more than one port */
+    char name[16];           /* "ttyUSB0", "ttyACM0" */
+    char driver[16];         /* "ftdi_sio", "ch341-uart", "cp210x", "pl2303", "cdc_acm" */
+    char manufacturer[32], product[32], serial[32];   /* as the device says; empty if it does not */
+} t48_port;
+int t48_ports_ok(void);                  /* 1: this shell has serial ports for apps (it may still give this one none) */
+int t48_ports(const t48_port **list);    /* how many are plugged in, and the list */
+/* The port, open and the app's own; or -1 and errno: ENODEV it has gone, EACCES
+ * no "serial" permission, EIO it would not open, ENOSYS an older shell. */
+int t48_port_open(int id);
 
 /* Other rates and stereo, in whole numbers and cheaply: 44100 or 48000 stereo
  * to the phone's format costs under 1% of its processor. Down, each output

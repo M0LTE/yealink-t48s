@@ -1,0 +1,10 @@
+{
+  "id": "ports",
+  "name": "Serial ports",
+  "version": "0.1.0",
+  "description": "Lists USB serial adapters, opens one and shows what it sends, to check serial ports from apps",
+  "api": 8,
+  "exec": "ports",
+  "category": "Tools",
+  "permissions": ["serial"]
+}

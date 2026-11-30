@@ -2,9 +2,11 @@
 /* t48-shell as the PC simulator: the screen is a picture in memory, input
  * comes from a script, and the script can save the picture and check which
  * screen is showing. The script language is described in docs/shell.md. */
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <unistd.h>
 #include "shell.h"
@@ -35,13 +37,15 @@ static char *at;            /* next line */
 static int line_no, failures;
 static long long resume_at; /* nothing happens before this */
 static int release_key;     /* key to let go at resume_at, 0: none */
-static enum { W_NONE, W_FRAME, W_SCREEN, W_STATE, W_PIXEL } waiting;
+static enum { W_NONE, W_FRAME, W_SCREEN, W_STATE, W_PIXEL, W_LOG } waiting;
 static unsigned frame_mark;  /* the app's picture count at the last input or waitframe */
 static char wait_screen[16];
 static char wait_key[32], wait_value[100];
 static int wait_x, wait_y;
 static uint32_t wait_colour;
 static long long wait_until;
+static char wait_log[200];  /* waitlog: the text */
+static off_t log_at;        /* how far waitlog has read the log: each one starts after the line the last one found */
 
 static const struct { const char *name; int code; } keys[] = {
     {"0", '0'}, {"1", '1'}, {"2", '2'}, {"3", '3'}, {"4", '4'}, {"5", '5'}, {"6", '6'}, {"7", '7'},
@@ -144,6 +148,29 @@ static uint32_t shown(uint32_t c)
     return panel ? from565((uint16_t)((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x001F))) : c;
 }
 
+/* Has a line containing wait_log been written to the log (stderr, a file
+ * in the tests) since log_at? If so, log_at moves past it. */
+static int log_has(void)
+{
+    static int fd = -1;   /* stderr is opened for writing only: the same file again, to read */
+    struct stat st;
+    if (fd < 0 && (fd = open("/proc/self/fd/2", O_RDONLY | O_CLOEXEC)) < 0) return 0;
+    if (fstat(fd, &st) < 0 || st.st_size <= log_at) return 0;
+    size_t n = (size_t)(st.st_size - log_at);
+    char *b = malloc(n + 1);
+    if (!b) return 0;
+    ssize_t k = pread(fd, b, n, log_at);
+    int found = 0;
+    if (k > 0) {
+        b[k] = 0;
+        char *hit = strstr(b, wait_log);
+        char *eol = hit ? strchr(hit, '\n') : NULL;
+        if (eol) { log_at += eol + 1 - b; found = 1; }   /* a whole line: one still being written waits */
+    }
+    free(b);
+    return found;
+}
+
 /* run one line of the script */
 static void step(long long now)
 {
@@ -238,6 +265,13 @@ static void step(long long now)
     } else if (!strcmp(cmd, "run")) {
         /* a command for the PC's shell, such as making the far end of a test call do something */
         if (system(line + 4) != 0) fail("the command failed");
+    } else if (!strcmp(cmd, "waitlog")) {
+        /* the rest of the line, as it is: until a line of the log has it */
+        struct stat st;
+        if (fstat(2, &st) < 0 || !S_ISREG(st.st_mode)) { fail("the log is not a file"); return; }
+        snprintf(wait_log, sizeof wait_log, "%s", line + 8);
+        waiting = W_LOG;
+        wait_until = now + 3000;
     } else if (!strcmp(cmd, "waitframe")) {
         waiting = W_FRAME;  /* until the app has drawn since the last input */
         wait_until = now + (a[0] ? atoi(a) : 3000);
@@ -255,13 +289,15 @@ static void sim_tick(long long now)
         const char *v = waiting == W_STATE ? shell_state(wait_key) : NULL;
         int done = waiting == W_FRAME ? shell_app_frames() != frame_mark :
                    waiting == W_PIXEL ? pixel(wait_x, wait_y) == wait_colour :
-                   waiting == W_STATE ? v && !strcmp(v, wait_value) : !strcmp(wait_screen, shell_screen_name());
+                   waiting == W_STATE ? v && !strcmp(v, wait_value) :
+                   waiting == W_LOG ? log_has() : !strcmp(wait_screen, shell_screen_name());
         if (!done && now < wait_until) return;
         if (!done) {
             char m[240];
             if (waiting == W_FRAME) snprintf(m, sizeof m, "the app drew nothing in time");
             else if (waiting == W_PIXEL) snprintf(m, sizeof m, "waited for the pixel at %d, %d to be %06X, it is still %06X", wait_x, wait_y, (unsigned)wait_colour, (unsigned)pixel(wait_x, wait_y));
             else if (waiting == W_STATE) snprintf(m, sizeof m, "waited for %s to be %s, it is still %s", wait_key, wait_value, v ? v : "(no such thing)");
+            else if (waiting == W_LOG) snprintf(m, sizeof m, "waited for the log to say: %.180s", wait_log);
             else snprintf(m, sizeof m, "waited for the %s screen, still showing %s", wait_screen, shell_screen_name());
             fail(m);
         }

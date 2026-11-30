@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* libt48, the app side of the app protocol (docs/app-protocol.md): the socket
- * to the shell, the shared screen buffer, events and timers. */
+ * to the shell, the shared screen buffer, events and timers, and serial ports
+ * (level 8), which come over the socket as open files. */
 #include <errno.h>
 #include <poll.h>
 #include <stddef.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,6 +31,14 @@ static struct { int fd, id; } watch[NWATCH];
 static int nwatch;
 static char *settings[NSETTINGS];  /* "key=value" */
 static int nsettings;
+
+/* serial ports (level 8): the ones plugged in, and open ports that have come
+ * over the socket and wait for the PORT_OPENED they came with */
+#define NPORTS 8
+#define NFDS 8
+static t48_port ports[NPORTS];
+static int nports;
+static int fds[NFDS], nfds;
 
 /* flipping (level 3): the shell's buffers, and where each one is */
 #define NFLIP 8
@@ -129,13 +139,72 @@ static void send_msg(int type, const void *payload, size_t len)
     }
 }
 
-/* read more from the shell; blocks if nothing is waiting */
+/* read more from the shell; blocks if nothing is waiting. An open file that
+ * comes with the bytes (a serial port, level 8) is kept for its message. */
 static void fill_rx(void)
 {
-    ssize_t k = read(sock, rx + rx_n, sizeof rx - rx_n);
+    struct iovec iov = {rx + rx_n, sizeof rx - rx_n};
+    union { struct cmsghdr c; char space[CMSG_SPACE(NFDS * sizeof(int))]; } ctl;
+    struct msghdr mh = {0};
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    mh.msg_control = ctl.space;
+    mh.msg_controllen = sizeof ctl.space;
+    ssize_t k = recvmsg(sock, &mh, MSG_CMSG_CLOEXEC);
     if (k < 0 && errno == EINTR) return;
     if (k <= 0) { closed = 1; return; }
     rx_n += (size_t)k;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < n; i++) {
+            int fd;
+            memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof fd);
+            if (nfds < NFDS) fds[nfds++] = fd; else close(fd);
+        }
+    }
+}
+
+/* the open file that came with the next PORT_OPENED, or -1 */
+static int take_fd(void)
+{
+    if (!nfds) return -1;
+    int fd = fds[0];
+    memmove(fds, fds + 1, (size_t)--nfds * sizeof fds[0]);
+    return fd;
+}
+
+/* PORT: one came, or went */
+static void port_msg(const unsigned char *p, t48_event *ev)
+{
+    struct t48_msg_port m;
+    memcpy(&m, p, sizeof m);
+    int i;
+    for (i = 0; i < nports && ports[i].id != m.id; i++) {}
+    if (m.present) {
+        if (i == nports && nports < NPORTS) nports++;
+        if (i < nports) {
+            t48_port *t = &ports[i];
+            memset(t, 0, sizeof *t);
+            t->id = m.id;
+            t->vid = m.vid;
+            t->pid = m.pid;
+            t->iface = m.iface;
+            memcpy(t->name, m.name, sizeof m.name);
+            memcpy(t->driver, m.driver, sizeof m.driver);
+            memcpy(t->manufacturer, m.manufacturer, sizeof m.manufacturer);
+            memcpy(t->product, m.product, sizeof m.product);
+            memcpy(t->serial, m.serial, sizeof m.serial);
+            t->name[sizeof t->name - 1] = t->driver[sizeof t->driver - 1] = 0;
+            t->manufacturer[sizeof t->manufacturer - 1] = t->product[sizeof t->product - 1] = t->serial[sizeof t->serial - 1] = 0;
+        }
+    } else if (i < nports) {
+        ports[i] = ports[--nports];
+    }
+    memset(ev, 0, sizeof *ev);
+    ev->type = T48_EV_PORT;
+    ev->id = m.id;
+    ev->state = m.present;
 }
 
 /* take one whole message out of rx: 1 and its type, payload and length, or 0 */
@@ -353,6 +422,14 @@ static int rx_event(t48_event *ev)
             ev->state = c.state == T48_CALL_RINGING;
             return 1;
         }
+        if (type == T48_MSG_PORT && len >= sizeof(struct t48_msg_port)) { port_msg(p, ev); return 1; }
+        if (type == T48_MSG_PORT_OPENED && len >= sizeof(struct t48_msg_port_opened)) {
+            /* not asked for, or after its asker gave up: the port is not wanted */
+            struct t48_msg_port_opened o;
+            memcpy(&o, p, sizeof o);
+            if (o.result == T48_PORT_OK) { int fd = take_fd(); if (fd >= 0) close(fd); }
+            continue;
+        }
         /* anything else: from a newer shell, skip it */
     }
     return 0;
@@ -554,4 +631,57 @@ void t48_lamp_pulse(unsigned mask, int level, int ms)
 {
     struct t48_lamp_key k[2] = {{0, (uint8_t)level, 0}, {(uint16_t)ms, 0, 0}};
     t48_lamp_pattern(mask, k, 2, 0);
+}
+
+/* ---------- serial ports (level 8) ---------- */
+
+int t48_ports_ok(void) { return shell_api >= 8; }
+
+int t48_ports(const t48_port **list)
+{
+    if (list) *list = ports;
+    return nports;
+}
+
+/* Ask for a port and wait for the answer, which comes at once: the other
+ * messages that arrive meanwhile stay for t48_poll, as in t48_flip_wait. */
+int t48_port_open(int id)
+{
+    struct t48_msg_port_open o = {(uint16_t)id, 0};
+    if (!t48_ports_ok()) { errno = ENOSYS; return -1; }
+    send_msg(T48_MSG_PORT_OPEN, &o, sizeof o);
+    while (!closed) {
+        size_t at = 0;
+        struct t48_msg_hdr h;
+        while (rx_n - at >= sizeof h) {
+            memcpy(&h, rx + at, sizeof h);
+            if (rx_n - at < sizeof h + h.len) break;
+            if (h.type == T48_MSG_PORT_OPENED && h.len >= sizeof(struct t48_msg_port_opened)) {
+                struct t48_msg_port_opened r;
+                memcpy(&r, rx + at + sizeof h, sizeof r);
+                rx_n -= sizeof h + h.len;
+                memmove(rx + at, rx + at + sizeof h + h.len, rx_n - at);
+                int fd = r.result == T48_PORT_OK ? take_fd() : -1;
+                if (r.id != id) { if (fd >= 0) close(fd); goto next; }   /* an answer for an earlier asker */
+                if (fd >= 0) return fd;
+                errno = r.result == T48_PORT_GONE ? ENODEV : r.result == T48_PORT_REFUSED ? EACCES : EIO;
+                return -1;
+            }
+            at += sizeof h + h.len;
+        }
+        if (rx_n == sizeof rx) {
+            /* full of other messages and still no answer: set them aside to make room */
+            t48_event ev;
+            while (rx_event(&ev)) {
+                if (queue_n == NQUEUE) { queue_at = (queue_at + 1) % NQUEUE; queue_n--; }
+                queue[(queue_at + queue_n++) % NQUEUE] = ev;
+            }
+            if (rx_n == sizeof rx) { closed = 1; break; }
+            continue;
+        }
+        fill_rx();
+    next:;
+    }
+    errno = EPIPE;
+    return -1;
 }

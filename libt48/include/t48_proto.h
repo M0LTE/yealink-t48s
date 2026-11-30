@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * The T48 app protocol, API level 7: what goes over the socket between the
+ * The T48 app protocol, API level 8: what goes over the socket between the
  * shell and an app. The written description is docs/app-protocol.md; this
  * header is the same thing for C programs.
  *
@@ -23,8 +23,10 @@
  * 7 added the microphone (the mic ring, MIC), for an app with the "audio-in" permission;
  * and the phone keys (HOOK, SPEAKER, HEADSET, MUTE, HOLD, TRANSFER, REDIAL and
  * MESSAGE as KEY), ROUTE, and incoming calls shown by the app (CALLS, CALL,
- * CALL_DO), for an app with the "override-phone" permission. */
-#define T48_API_LEVEL 7
+ * CALL_DO), for an app with the "override-phone" permission.
+ * 8 added serial ports (PORT, PORT_OPEN, PORT_OPENED, an open port passed over the
+ * socket), for an app with the "serial" permission. */
+#define T48_API_LEVEL 8
 
 /* The shell starts the app with these in its environment. */
 #define T48_ENV_SOCKET "T48_SOCKET_FD"   /* number of the socket file descriptor */
@@ -56,6 +58,8 @@ struct t48_msg_hdr {
 #define T48_MSG_FLIPINFO 10 /* level 3: struct t48_msg_flipinfo; before START */
 #define T48_MSG_FLIPPED 11  /* level 3: struct t48_msg_flipped: the answer to FLIP */
 #define T48_MSG_CALL 12     /* level 7: struct t48_msg_call: a call is ringing, or has gone (to an app that sent CALLS 1) */
+#define T48_MSG_PORT 13         /* level 8: struct t48_msg_port: a serial port came or went */
+#define T48_MSG_PORT_OPENED 14  /* level 8: struct t48_msg_port_opened, the answer to PORT_OPEN; the port with it */
 
 /* app to shell */
 #define T48_MSG_READY 0x81   /* struct t48_msg_ready; the answer to START */
@@ -70,6 +74,7 @@ struct t48_msg_hdr {
 #define T48_MSG_ROUTE 0x89         /* level 7: struct t48_msg_route: where the app is heard and hears from */
 #define T48_MSG_CALLS 0x8a         /* level 7: struct t48_msg_calls: the app shows incoming calls itself, or not */
 #define T48_MSG_CALL_DO 0x8b       /* level 7: struct t48_msg_call_do: answer or reject the ringing call, ring or not */
+#define T48_MSG_PORT_OPEN 0x8c     /* level 8: struct t48_msg_port_open: give me this serial port */
 
 #define T48_FORMAT_XRGB8888 0  /* one 32-bit word per pixel, 0x00RRGGBB */
 
@@ -182,6 +187,44 @@ struct t48_msg_lamp_pattern {
     uint8_t flags;              /* T48_LAMP_* */
     uint16_t count;             /* keys that follow: 1 to T48_LAMP_KEYS */
     /* struct t48_lamp_key key[count] */
+};
+
+/* Serial ports (level 8), for an app whose manifest has the "serial" permission
+ * and that answered READY with 8 or more. After READY the shell sends a PORT
+ * for each USB serial port that is plugged in, and another whenever one comes
+ * or goes. The app asks for one by its id with PORT_OPEN; the shell opens it
+ * and answers PORT_OPENED, with the open port passed alongside on the socket
+ * (SCM_RIGHTS) when the result is T48_PORT_OK. It is then the app's: an
+ * ordinary terminal, raw, 8 bits, no parity, one stop bit, the modem lines
+ * ignored, at the speed it had; set it with termios. Nobody else can open it
+ * while the app has it. It closes when the app does, or goes. An id is not
+ * used again while the shell runs: a port taken out and put back has a new
+ * one. Strings are NUL padded, and empty when the device does not say. */
+#define T48_PORT_OK 0        /* the port comes with this message */
+#define T48_PORT_GONE 1      /* no port has that id now */
+#define T48_PORT_FAILED 2    /* it could not be opened */
+#define T48_PORT_REFUSED 3   /* the app has not got the "serial" permission */
+
+struct t48_msg_port {
+    uint16_t id;
+    uint8_t present;        /* 1: plugged in; 0: gone (only id is filled in) */
+    uint8_t iface;          /* the USB interface it is on, for a device with more than one port */
+    uint16_t vid, pid;      /* the USB vendor and product */
+    char name[16];          /* the kernel's name for it: "ttyUSB0", "ttyACM0" */
+    char driver[16];        /* "ftdi_sio", "ch341-uart", "cp210x", "pl2303", "cdc_acm" */
+    char manufacturer[32];  /* as the device says */
+    char product[32];
+    char serial[32];
+};
+
+struct t48_msg_port_open {
+    uint16_t id;
+    uint16_t pad;
+};
+
+struct t48_msg_port_opened {
+    uint16_t id;
+    uint16_t result;        /* T48_PORT_* */
 };
 
 /* The look: colours by what they are for, shapes, and the font family. A later

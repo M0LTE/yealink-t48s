@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Serial ports for an app (API level 8), run by serial-test.sh with the ports
+# app started at once (--app ports) and one adapter, an FTDI, already in.
+# The app is told what each port is, opens one and gets it raw and exclusive,
+# with the FTDI's latency timer at 1; what it writes comes back; ports come
+# and go while it runs, and a port that has gone cannot be opened.
+expect app
+waitlog ports: started, shell has serial ports
+waitlog ports: port 1 ttyUSB0 0403:6001 ftdi_sio "FTDI" "FT232R USB UART" serial "A10K1234" interface 0
+expectstate ports ttyUSB0
+run test "$(cat simdata/sys/devices/usb1/1-1/1-1:1.0/ttyUSB0/latency_timer)" = 16
+# open it: the shell opens it, sets it up and hands it over
+key ok
+waitlog app ports has port 1
+waitlog ports: opened 1
+run test "$(cat simdata/sys/devices/usb1/1-1/1-1:1.0/ttyUSB0/latency_timer)" = 1
+# nobody else can open it now (TIOCEXCL)
+run ! sh -c 'exec 3<>simdata/dev/ttyUSB0' 2>/dev/null
+# what the app writes comes back from the loopback, through the port it was given
+key 1
+waitlog ports: sent hello
+waitlog ports: read "hello"
+# the speed is the app's to set, and the port still works after
+key hash
+key 1
+waitlog ports: read "hello"
+# a second adapter, a CDC-ACM one, while the app runs
+run sh ../tests/serial/plug.sh in ttyACM0 acm 1
+waitlog ports: port 2 ttyACM0 2e8a:000a cdc_acm "Raspberry Pi" "Pico" serial "E6614C311B" interface 0
+expectstate ports ttyUSB0,ttyACM0
+# the first comes out
+run sh ../tests/serial/plug.sh out ttyUSB0
+waitlog ports: port 1 gone
+expectstate ports ttyACM0
+# close the one it had, open the other
+key ok
+waitlog ports: closed 1: Closed
+key ok
+waitlog app ports has port 2
+waitlog ports: opened 2
+key 1
+waitlog ports: read "hello"
+# back in, it is a new port with a new id, in the slot the first one left
+run sh ../tests/serial/plug.sh in ttyUSB0 ftdi 0
+waitlog ports: port 3 ttyUSB0 0403:6001
+expectstate ports ttyUSB0,ttyACM0
+# taken out and put back between two of the shell's looks: the same name, but
+# a new device, so a new port
+run sh -c 'sh ../tests/serial/plug.sh out ttyUSB0 && sh ../tests/serial/plug.sh in ttyUSB0 ftdi 0'
+waitlog port 3: ttyUSB0 gone
+waitlog ports: port 4 ttyUSB0 0403:6001
+expectstate ports ttyACM0,ttyUSB0
+# the id of a port that has gone opens nothing
+key 9
+waitlog ports: open 1 failed: No such device
+shot serial.png
+# closing
+key x
+waitscreen launcher 2000
+expectstate app none

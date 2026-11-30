@@ -11,7 +11,11 @@
  *
  * The app's picture is the T48S's 800x480 whatever the screen, fitted to a
  * smaller one by the backend; an app whose manifest says "screen": "any"
- * (level 6) gets the screen's own size. */
+ * (level 6) gets the screen's own size.
+ *
+ * Serial ports (level 8): an app with the "serial" permission is told which USB
+ * serial ports are plugged in, and is passed the one it asks for, opened by the
+ * shell (ports.c), over its socket. */
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -23,6 +27,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -33,6 +38,7 @@
 #define COPY_BUFFERS 3       /* flip buffers where the screen has none of its own: as many as the phone */
 #define COPY_PERIOD_US 16667 /* and how often they are shown */
 #define FLIP_LATE_US 100000  /* a screen that has not shown a flip by then is not going to say */
+#define PORTS_MS 500         /* how often sysfs is looked at for serial ports, while an app may have them */
 
 static struct {
     enum app_state state;
@@ -59,6 +65,8 @@ static struct {
     int route;                /* T48_ROUTE_* it asked for */
     int route_told;           /* what the audio service was last told: T48AC_ROUTE_*, -1: nothing since it (re)connected */
     int calls;                /* it shows incoming calls itself (CALLS 1) */
+    int serial;               /* 1: it may have serial ports (level 8, the "serial" permission); 2: it asked without, and the log says so */
+    long long ports_next;     /* ms: the next look for serial ports; 0: not looking (no permission, or below level 8) */
     uint32_t *flip_map;       /* the flip buffers, where the shell copies them; NULL: the screen shows them itself */
     int flip_count;
     size_t flip_size;
@@ -303,6 +311,78 @@ static void send_msg(int type, const void *payload, size_t len)
     /* any other error: the app has gone, and SIGCHLD will tell us */
 }
 
+/* send_msg with an open file passed alongside (SCM_RIGHTS); fd -1: none */
+static void send_msg_fd(int type, const void *payload, size_t len, int fd)
+{
+    unsigned char b[64];
+    struct t48_msg_hdr h = {(uint16_t)type, (uint16_t)len};
+    if (fd < 0) { send_msg(type, payload, len); return; }
+    if (app.state == APP_NONE || app.sock < 0 || len > sizeof b - sizeof h) return;
+    memcpy(b, &h, sizeof h);
+    if (len) memcpy(b + sizeof h, payload, len);
+    struct iovec iov = {b, sizeof h + len};
+    union { struct cmsghdr c; char space[CMSG_SPACE(sizeof(int))]; } ctl;
+    memset(&ctl, 0, sizeof ctl);
+    struct msghdr mh = {0};
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    mh.msg_control = ctl.space;
+    mh.msg_controllen = sizeof ctl.space;
+    struct cmsghdr *c = CMSG_FIRSTHDR(&mh);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fd, sizeof fd);
+    ssize_t k = sendmsg(app.sock, &mh, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (k == (ssize_t)(sizeof h + len)) return;
+    if (k >= 0 || errno == EAGAIN || errno == EWOULDBLOCK) misbehaved("Not responding");
+}
+
+/* ---------- serial ports (level 8) ---------- */
+
+/* Tell the app of every port that has come or gone since it was last told. */
+static void ports_tell(void)
+{
+    struct shell_port *p = ports_all();
+    for (int i = 0; i < PORTS_MAX; i++) {
+        if (!p[i].id || p[i].told == p[i].present) continue;
+        struct t48_msg_port m;
+        memset(&m, 0, sizeof m);
+        m.id = (uint16_t)p[i].id;
+        m.present = (uint8_t)p[i].present;
+        if (p[i].present) {
+            m.iface = (uint8_t)p[i].iface;
+            m.vid = (uint16_t)p[i].vid;
+            m.pid = (uint16_t)p[i].pid;
+            memcpy(m.name, p[i].name, sizeof m.name);
+            memcpy(m.driver, p[i].driver, sizeof m.driver);
+            memcpy(m.manufacturer, p[i].manufacturer, sizeof m.manufacturer);
+            memcpy(m.product, p[i].product, sizeof m.product);
+            memcpy(m.serial, p[i].serial, sizeof m.serial);
+        }
+        send_msg(T48_MSG_PORT, &m, sizeof m);
+        p[i].told = p[i].present;
+    }
+    ports_drop_gone();
+}
+
+/* PORT_OPEN: the port, opened here, or why not */
+static void port_open(const struct t48_msg_port_open *o)
+{
+    struct t48_msg_port_opened r = {o->id, T48_PORT_REFUSED};
+    int fd = -1, result = T48_PORT_REFUSED;
+    if (app.serial != 1) {
+        if (app.serial == 0) logmsg("app %s asked for a serial port without the serial permission: refused", app.id);
+        app.serial = 2;
+    } else {
+        fd = ports_open(o->id, &result);
+        if (fd >= 0) logmsg("app %s has port %d", app.id, o->id);
+    }
+    r.result = (uint16_t)result;
+    send_msg_fd(T48_MSG_PORT_OPENED, &r, sizeof r, fd);
+    if (fd >= 0) close(fd);   /* the app's copy is the port now */
+}
+
 /* ---------- flipping ---------- */
 
 int app_flip(void) { return app.state == APP_NONE ? -1 : app.flip_now; }
@@ -469,6 +549,8 @@ int app_launch(const struct manifest *m)
     app.route_told = -1;
     app.mic_fd = mic_fd;       /* ours stays open too */
     app.mic_told = -1;
+    app.serial = manifest_may(m, "serial");
+    ports_untell();
     app.state = APP_STARTING;
     app.pid = pid;
     app.sock = sv[0];
@@ -626,6 +708,11 @@ void app_readable(void)
                 route_sync();
                 hook_tell();
             }
+            if (app.serial == 1 && app.api >= 8 && !app.ports_next) {
+                ports_scan();
+                ports_tell();
+                app.ports_next = t48_now_ms() + PORTS_MS;
+            }
         } else if (h.type == T48_MSG_DAMAGE && h.len >= sizeof(struct t48_msg_rect)) {
             struct t48_msg_rect r;
             memcpy(&r, p, sizeof r);
@@ -693,6 +780,10 @@ void app_readable(void)
             struct t48_msg_call_do md;
             memcpy(&md, p, sizeof md);
             if (app_takes_calls()) phone_app_call(md.act, md.route);
+        } else if (h.type == T48_MSG_PORT_OPEN && h.len >= sizeof(struct t48_msg_port_open)) {
+            struct t48_msg_port_open o;
+            memcpy(&o, p, sizeof o);
+            port_open(&o);
         } else if (h.type == T48_MSG_PAUSED) {
             if (app.state == APP_PAUSING) freeze();
         }
@@ -716,6 +807,10 @@ int app_timeout(long long now)
         int f = us > 0 ? (int)((us + 999) / 1000) : 0;
         if (t < 0 || f < t) t = f;
     }
+    if (app.state != APP_NONE && app.ports_next) {
+        int f = app.ports_next > now ? (int)(app.ports_next - now) : 0;
+        if (t < 0 || f < t) t = f;
+    }
     return t;
 }
 
@@ -732,6 +827,10 @@ void app_tick(long long now)
             if (!app.flip_late++) logmsg("app %s: the screen did not say that a flip was shown", app.id);
             send_flipped(n, app.flip_frame, t48_now_us());
         }
+    }
+    if (app.state != APP_NONE && app.ports_next && now >= app.ports_next) {
+        if (ports_scan()) ports_tell();
+        app.ports_next = now + PORTS_MS;
     }
     if (state_timeout(now) != 0) return;
     if (app.state == APP_STARTING) {
