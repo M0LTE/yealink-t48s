@@ -1285,6 +1285,31 @@ class Paired(unittest.TestCase):
         page = b.get("/apps").body
         self.assertIn("Source: extras", page[page.index("<h2>Lark</h2>"):])
         self.assertIn("lark: its feed was removed", self.bad("/apps/update", {"id": "lark"}, "/apps"))
+        # a name for a feed, as the Testing feed would want: shown wherever its host was, checked,
+        # and kept with its feed when one above it is removed
+        self.assertEqual(page.count("action='/apps/feeds/name'"), 3)    # not for the official feed
+        self.assertEqual(self.ok("/apps/feeds/name", {"url": broken, "name": "Broken"}, "/apps"), "Feed renamed.")
+        self.assertEqual(p.get("feed", "name2"), "Broken")
+        page = b.get("/apps").body
+        self.assertIn("<p class='flash bad'>Broken: not an app feed</p>", page)
+        self.assertIn("name='name' value='Broken'", page)
+        for name in ("Official", "official-2", "two words", "a'b", "x" * 25):
+            self.assertIn("Not renamed: the name must be", self.bad("/apps/feeds/name", {"url": broken, "name": name}, "/apps"))
+        self.assertIn("another feed has that name", self.bad("/apps/feeds/name", {"url": slow, "name": "broken"}, "/apps"))
+        self.assertIn("another feed has that name", self.bad("/apps/feeds/name", {"url": slow, "name": "radio-club"}, "/apps"))
+        self.assertIn("not an added feed", self.bad("/apps/feeds/name", {"url": OFFICIAL, "name": "Mine"}, "/apps"))
+        self.assertEqual(p.get("feed", "name2"), "Broken")
+        self.ok("/apps/feeds/remove", {"url": club}, "/apps")
+        self.assertEqual([p.get("feed", k) for k in ("url1", "name1", "url2", "name2")], [broken, "Broken", slow, None])
+        self.assertEqual(self.ok("/apps/feeds/name", {"url": broken, "name": ""}, "/apps"), "Feed name taken away.")
+        self.assertIsNone(p.get("feed", "name1"))
+        self.assertIn("<p class='flash bad'>bad: not an app feed</p>", b.get("/apps").body)
+        # named as it is added; a name that will not do adds nothing
+        self.assertIn("Not added: the name must be", self.bad("/apps/feeds/add", {"url": club, "name": "Official"}, "/apps"))
+        self.assertIsNone(p.get("feed", "url3"))
+        self.assertEqual(self.ok("/apps/feeds/add", {"url": club, "name": "Club"}, "/apps"), "Feed added.")
+        self.assertEqual([p.get("feed", "url3"), p.get("feed", "name3")], [club, "Club"])
+        self.assertIn("Source: Club", b.get("/apps").body)    # demo, installed from it before
         # eight at most, the official one among them
         for n in range(4):
             self.ok("/apps/feeds/add", {"url": "file:///nowhere/%d/index.json" % n}, "/apps")
@@ -1295,6 +1320,7 @@ class Paired(unittest.TestCase):
         for n in range(1, 8):
             self.ok("/apps/feeds/remove", {"url": p.get("feed", "url1")}, "/apps")
         self.assertNotIn("url", read(os.path.join(p.config, "feed")).replace("\n", ""))
+        self.assertNotIn("name", read(os.path.join(p.config, "feed")))
         for app in ("demo", "lark"):
             self.ok("/apps/remove", {"id": app}, "/apps")
         self.assertEqual(read(os.path.join(p.state, "app-sources")), "")

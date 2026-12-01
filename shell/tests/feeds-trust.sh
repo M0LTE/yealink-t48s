@@ -65,4 +65,15 @@ row memo | grep -q "^memo  *2.0.0  *1.0.0  .* installed " && pass "from a file: 
 mkdir -p "$T/Official" && cp "$B/feeds/hostile/"* "$T/Official/"
 cfg set feed url2 "file://$T/Official/index.json"
 app --machine list | grep -q "	Official	hostile,Official-2$" && pass "a feed named Official is shown as Official-2" || fail "names: $(app --machine list | grep memo)"
+
+# nor can its owner call it Official, even by writing the setting by hand; a name that will do is used
+for n in Official OFFICIAL official-2 "two words" "a,b"; do
+    cfg set feed name1 "$n"
+    app --machine list | grep -q "	Official	hostile,Official-2$" || fail "name1=$n: $(app --machine list | grep memo)"
+done
+pass "a feed named Official, or a name that is not one word, keeps its host's name"
+cfg set feed name1 Testing
+app --machine list | grep -q "	Official	Testing,Official-2$" && pass "a feed named by its owner is called that" || fail "named: $(app --machine list | grep memo)"
+cfg set feed name2 testing
+app --machine list | grep -q "	Official	Testing,testing-2$" && pass "two feeds given one name are still told apart" || fail "same name: $(app --machine list | grep memo)"
 echo "all feed trust tests passed"

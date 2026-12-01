@@ -1448,7 +1448,15 @@ static void build_feed(const char *arg)
     feeds_name(fl, n, fl[i].url, title, sizeof title);
     snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "%s", fl[i].url);
     if (i == 0) add_info("Source", "Built in");
-    else snprintf(add_action("Remove", A_FEED_REMOVE, "")->arg, sizeof rows[0].arg, "%d", i);
+    else {
+        /* the owner's name for it, stored beside its URL (name1 beside url1); none, its host */
+        char nk[8];
+        snprintf(nk, sizeof nk, "name%s", fl[i].key + 3);
+        struct row *r = add_stored(R_TEXT, "Name", "feed", nk, "", 0);
+        snprintf(r->value, sizeof r->value, "%s", fl[i].name);
+        snprintf(r->arg, sizeof r->arg, "%d", i);
+        snprintf(add_action("Remove", A_FEED_REMOVE, "")->arg, sizeof rows[0].arg, "%d", i);
+    }
     if (i) rows[nrows - 1].flags = F_DANGER;
 }
 
@@ -2020,7 +2028,8 @@ static void activate(int i, int dir)
         kbd_row = *r;
         /* a password starts empty: what is stored is never put on the screen */
         t48_kbd_open(&kbd, (r->flags & F_PASSWORD) ? "New password (empty: no change)" : r->label,
-                     (r->flags & F_PASSWORD) ? "" : r->value, !strcmp(r->file, "feed") ? 199 : 160,
+                     (r->flags & F_PASSWORD) ? "" : r->value,
+                     !strcmp(r->file, "feed") ? (!strncmp(r->key, "name", 4) ? T48_FEED_NAME : 199) : 160,
                      ((r->flags & F_PASSWORD) ? T48_KBD_PASSWORD : 0) | ((r->flags & F_DIGITS) ? T48_KBD_DIGITS : 0));
         kbd_open = 1;
         break;
@@ -2098,6 +2107,22 @@ static void kbd_done(void)
         rebuild();
         for (int i = 0; i < nrows; i++)   /* the cursor stays on Add feed, which has moved down */
             if (!strcmp(rows[i].key, "add") && !strcmp(rows[i].file, "feed")) stack[depth].sel = i;
+        return;
+    }
+    /* a feed's name: checked as the web setup page checks it (manifest.c); emptied, its host again */
+    if (!strcmp(kbd_row.file, "feed") && !strncmp(kbd_row.key, "name", 4)) {
+        struct t48_feed fl[T48_FEEDS];
+        int n = feeds_list(fl), i = atoi(kbd_row.arg);
+        if (i < 1 || i >= n) return;
+        if (feeds_rename(fl[i].url, text) < 0) {
+            if (errno == EEXIST) message("Not renamed", "Another feed has that name");
+            else if (errno == EINVAL) message("Not a name", "Letters, digits, . - _, not Official");
+            else message("Not renamed", strerror(errno));
+            return;
+        }
+        logmsg("settings: feed renamed");
+        store_refresh();
+        rebuild();
         return;
     }
     /* emptied: the setting goes back to not being set (an app's own may really be empty) */
