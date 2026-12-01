@@ -47,6 +47,11 @@ const [url, statusFile, out] = process.argv.slice(2);
   await page.locator('#advanced').screenshot({ path: `${out}/web-accounts-advanced.png` });
   // its certificates for SIP over TLS (issue #78)
   await page.locator('#certs').screenshot({ path: `${out}/web-certs.png` });
+  // an app's files: the radio's code plug, its Files part open
+  await page.goto(url + '/apps');
+  const radio = page.locator('.card.app', { has: page.locator('h2', { hasText: 'Radio' }) });
+  await radio.locator('details.sub', { has: page.locator('summary', { hasText: 'Files' }) }).evaluate((d) => { d.open = true; });
+  await radio.screenshot({ path: `${out}/web-app-files.png` });
   // a change, and what the page says about it
   await page.goto(url + '/contacts');
   await page.fill('input[name=name]', 'Workshop');

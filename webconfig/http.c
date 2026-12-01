@@ -837,8 +837,9 @@ static int read_request(struct req *r, char **keep)
     }
     if (strcmp(r->method, "POST")) return strcmp(r->method, "GET") && strcmp(r->method, "HEAD") ? 405 : 0;
     if (clen < 0) clen = 0;   /* a form with nothing in it */
-    int ringtone = !strcmp(r->path, "/accounts/ringtone");
-    if (ringtone && clen > MAX_RINGTONE_BODY && clen <= DRAIN_BODY) {
+    /* the two forms that send a file have limits of their own */
+    long limit = !strcmp(r->path, "/accounts/ringtone") ? MAX_RINGTONE_BODY : !strcmp(r->path, "/apps/file") ? MAX_APP_FILE_BODY : 0;
+    if (limit && clen > limit && clen <= DRAIN_BODY) {
         /* read to the end and drop it, so the browser gets a page that says why, not a broken connection */
         char sink[4096];
         long left = clen - (long)body_have;
@@ -854,7 +855,7 @@ static int read_request(struct req *r, char **keep)
         r->body = *keep = calloc(1, 1);
         return r->body ? 0 : 413;
     }
-    if (clen > (ringtone ? MAX_RINGTONE_BODY : MAX_BODY)) return 413;
+    if (clen > (limit ? limit : MAX_BODY)) return 413;
     r->body = *keep = malloc((size_t)clen + 1);
     if (!r->body) return 413;
     if (body_have > (size_t)clen) body_have = (size_t)clen;
@@ -928,8 +929,9 @@ static void handle(struct req *r)
     }
     /* nothing was kept of it, the form's token included: no change, only the reason */
     if (post && r->too_big) {
-        flash(r, 1, "Ringtone not saved: the file is over 2 MB.");
-        redirect(r, "/accounts");
+        if (!strcmp(r->path, "/apps/file")) flash(r, 1, "Not uploaded: the file is over %d KB.", APP_FILE_MAX / 1024);
+        else flash(r, 1, "Ringtone not saved: the file is over 2 MB.");
+        redirect(r, !strcmp(r->path, "/apps/file") ? "/apps" : "/accounts");
         goto done;
     }
     if (post && !same(r->s->csrf, form(r, "csrf"))) {

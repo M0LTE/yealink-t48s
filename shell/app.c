@@ -99,15 +99,6 @@ const uint32_t *app_pixels(void) { return app.buf; }
 int app_w(void) { return app.w; }
 int app_h(void) { return app.h; }
 
-/* An unprivileged user for each app, the same one every time: there is no
- * account database to keep, the number comes from the id. */
-static uid_t uid_for(const char *id)
-{
-    unsigned h = 2166136261u;
-    for (; *id; id++) h = (h ^ (unsigned char)*id) * 16777619u;
-    return 20000 + h % 10000;
-}
-
 /* A file nobody else can open, to share with the app: the screen buffer, the
  * fonts. Kernel 3.6 has no memfd, so: a temporary file on a RAM disk, unlinked
  * at once. */
@@ -474,7 +465,7 @@ int app_launch(const struct manifest *m)
     if (manifest_may(m, "audio-in") && (mic_fd = make_mic()) < 0) logmsg("app %s: no microphone: %s", m->id, strerror(errno));
 
     /* the app's own folder */
-    uid_t uid = uid_for(m->id);
+    uid_t uid = manifest_uid(m->id);
     mkdir(opt.data, 0755);
     snprintf(data, sizeof data, "%s/%s", opt.data, m->id);
     mkdir(data, 0700);

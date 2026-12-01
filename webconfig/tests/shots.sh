@@ -52,6 +52,12 @@ printf 'dev=no\nssh=on\nhost_key=SHA256:6Ru8gBwrS00sNCkM/wL0/lOtLVJuGwKvLVdhZR08
 for a in demo memo; do "$SB/t48-app" --apps "$T/installed:$SB/apps" --config "$T/config" --data "$T/appdata" --state "$T/phone" install $a >/dev/null; done
 ln -sfn "$SB/feeds/4" "$T/radio-club"
 "$SB/t48-app" --apps "$T/installed:$SB/apps" --config "$T/config" --data "$T/appdata" --state "$T/phone" check >/dev/null
+# an app with a file the owner keeps for it (Files on the Apps page): a radio and its code plug
+mkdir -p "$T/installed/radio" "$T/appdata/radio"
+printf '%s\n' '{"id": "radio", "name": "Radio", "version": "0.1.0", "api": 1, "exec": "radio", "category": "Radio",' \
+    ' "description": "A radio control head", "files": [{"name": "codeplug.json", "label": "Code plug", "max": 1048576}]}' > "$T/installed/radio/manifest.json"
+: > "$T/installed/radio/radio"
+python3 -c 'import sys; sys.stdout.write("{\"format\": \"radio-codeplug\"}" + " " * 12000 + "\n")' > "$T/appdata/radio/codeplug.json"
 # the stand-in for t48-update (tests/update.sh), with a release the daily check has found
 mkdir -p "$T/update"
 printf 'latest=20261126-1a2b3c4\nupdate=yes\nkernel=same\nchecked=%s\n' "$now" > "$T/update/latest"

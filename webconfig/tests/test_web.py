@@ -1330,6 +1330,72 @@ class Paired(unittest.TestCase):
         path = os.path.join(self.p.keep, "ssh", "authorized_keys")
         return read(path).splitlines() if os.path.exists(path) else []
 
+    def test_74_app_files(self):
+        """the files an app's manifest offers: upload, download, and the limits"""
+        b, p = self.b, self.p
+        d = os.path.join(p.installed, "filer")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            f.write("""{"id": "filer", "name": "Filer", "version": "1.0.0", "api": 1, "exec": "filer",
+                       "files": [{"name": "plug.json", "label": "Code plug", "max": 2048},
+                                 {"name": "big.bin", "max": 99999999},
+                                 {"name": "../escape", "label": "Escape"},
+                                 {"name": ".hidden"}, {"name": "plug.json", "label": "Again"}]}""")
+        open(os.path.join(d, "filer"), "w").close()
+        r = b.get("/apps")
+        self.assertIn("<b>Code plug</b>", r.body)
+        self.assertIn("Not there yet", r.body)
+        self.assertIn("Up to 2 KB.", r.body)
+        self.assertIn("Up to 1024 KB.", r.body)   # big.bin: no more than the firmware allows
+        for left_out in ("Escape", ".hidden", "Again"):
+            self.assertNotIn(left_out, r.body)
+        path = os.path.join(p.dir, "appdata", "filer", "plug.json")
+
+        def upload(name, content):
+            r = b.upload_bytes("/apps/file", {"id": "filer", "name": name}, "file", "chosen.bin", content)
+            self.assertEqual(r.status, 303, r.body)
+            return b.flash("/apps")
+
+        self.assertEqual(upload("plug.json", b'{"a": 1}\n'), (False, "Code plug uploaded, 1 KB."))
+        self.assertEqual(open(path, "rb").read(), b'{"a": 1}\n')
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertIn("/apps/file?id=filer&amp;name=plug.json", b.get("/apps").body)
+        r = b.get("/apps/file?id=filer&name=plug.json")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.raw, b'{"a": 1}\n')
+        self.assertIn('filename="plug.json"', r.getheader("Content-Disposition"))
+        # the one before is kept
+        self.assertIs(upload("plug.json", b'{"a": 2}\n')[0], False)
+        self.assertEqual(open(path, "rb").read(), b'{"a": 2}\n')
+        self.assertEqual(open(path + ".old", "rb").read(), b'{"a": 1}\n')
+        # over its manifest's max, empty, or not one the manifest offers: nothing changes
+        self.assertEqual(upload("plug.json", b"x" * 2049), (True, "Not uploaded: Code plug may be 2 KB at most."))
+        self.assertEqual(upload("plug.json", b""), (True, "Not uploaded: no file chosen, or it is empty."))
+        self.assertEqual(upload("../escape", b"x"), (True, "Not uploaded: no such file."))
+        self.assertEqual(upload("other", b"x"), (True, "Not uploaded: no such file."))
+        r = b.upload_bytes("/apps/file", {"id": "nosuch", "name": "plug.json"}, "file", "chosen.bin", b"x")
+        self.assertEqual((r.status, b.flash("/apps")), (303, (True, "Not uploaded: no such file.")))
+        # without the form's token: refused, and nothing changes
+        r = b.request("POST", "/apps/file", b"id=filer&name=plug.json", {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(r.status, 403)
+        self.assertEqual(open(path, "rb").read(), b'{"a": 2}\n')
+        self.assertIn("app filer: plug.json uploaded, 9 bytes", p.logtext())
+        self.assertNotIn('{"a"', p.logtext())   # what is in a file is never logged
+        # up to the firmware's limit, and over it: read to the end, dropped, and said so
+        self.assertIs(upload("big.bin", b"\0" * (1024 * 1024))[0], False)
+        self.assertEqual(os.path.getsize(os.path.join(p.dir, "appdata", "filer", "big.bin")), 1024 * 1024)
+        self.assertEqual(upload("big.bin", b"\0" * (1200 * 1024)), (True, "Not uploaded: the file is over 1024 KB."))
+        # downloads only of the files the manifest offers, and never through a link the app left
+        for q in ("id=filer&name=..%2F..%2Fconfig%2Fsip", "id=filer&name=other", "id=nosuch&name=plug.json"):
+            r = b.get("/apps/file?" + q)
+            self.assertEqual(r.status, 303)
+            self.assertIs(b.flash("/apps")[0], True)
+        os.unlink(path)
+        os.symlink(os.path.join(p.config, "sip"), path)
+        self.assertEqual(b.get("/apps/file?id=filer&name=plug.json").status, 303)
+        self.assertEqual(b.flash("/apps"), (True, "Not downloaded: the app has no such file yet."))
+        shutil.rmtree(d)
+
     def test_80_access(self):
         b, p = self.b, self.p
         with open(os.path.join(p.access, "status"), "w") as f:
