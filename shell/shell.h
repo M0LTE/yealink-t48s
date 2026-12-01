@@ -411,6 +411,15 @@ void leds_tick(long long now);
 
 #define MAX_APPS 64
 #define MAX_SETTINGS 16
+/* Files an app's manifest offers for the owner to put in its folder and take
+ * out again, from the web setup page (docs/app-protocol.md, docs/web.md). */
+#define MANIFEST_FILES 4
+#define APP_FILE_MAX (1024 * 1024)   /* the most any one of them may be: a manifest's "max" can only be less */
+struct manifest_file {
+    char name[64];       /* in the app's own folder: letters, digits, . - _, not starting with a dot */
+    char label[64];
+    long max;            /* bytes, 1 to APP_FILE_MAX */
+};
 
 struct manifest {
     char id[64], name[64], version[24];
@@ -425,13 +434,17 @@ struct manifest {
     char *setting_label[MAX_SETTINGS];
     char setting_type[MAX_SETTINGS][12];   /* text, number, bool, password */
     int nsettings;
+    struct manifest_file files[MANIFEST_FILES];
+    int nfiles;
     t48_surface icon;    /* px is NULL if the app has none we can read */
 };
 extern struct manifest apps[MAX_APPS];
 extern int napps;
 void manifests_scan(const char *dirs);
 int manifest_id_ok(const char *id);
-int manifest_may(const struct manifest *m, const char *perm);   /* a permission it asks for, such as "audio-out" */
+int manifest_may(const struct manifest *m, const char *perm);
+int manifest_file_name_ok(const char *name);   /* a name a manifest's "files" may use */
+uid_t manifest_uid(const char *id);            /* the user the app runs as, and who owns its folder */   /* a permission it asks for, such as "audio-out" */
 /* read one app folder's manifest: 0, or -1 with the reason in err */
 int manifest_read(const char *dir, struct manifest *m, char *err, size_t errn);
 void manifest_free(struct manifest *m);

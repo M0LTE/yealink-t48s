@@ -40,7 +40,7 @@ Open that address in a browser. A browser the phone has not seen gets one page o
 | Sound and screen | ringer, handset, speaker and headset levels; brightness, and when the screen dims and goes off; the theme, which the page wears too ([design](design/README.md)) |
 | Contacts | add, change, delete; import a CSV or vCard file (added to the list, or replacing it); download as CSV or vCard |
 | Calls | the call history, and Clear |
-| Apps | what is installed and what the feeds offer, grouped by category as on the phone, each app with its feed: install, update, remove; Update all when there is more than one update, as on the phone; each app's own settings; the feeds, added and removed ([apps.md](apps.md#feeds)). Everything from a feed is shown as text |
+| Apps | what is installed and what the feeds offer, grouped by category as on the phone, each app with its feed: install, update, remove; Update all when there is more than one update, as on the phone; each app's own settings; each app's [files](#an-apps-files), uploaded and downloaded; the feeds, added and removed ([apps.md](apps.md#feeds)). Everything from a feed is shown as text |
 | Access | SSH on and off, the host key's fingerprint, the keys that can log in: **paste a public key** to add one, remove one, forget all. The browsers paired with the page; turn the page off |
 | Backup | download the settings as one text file; put a saved file back |
 | Update | the version and slot that are running, the channel, the newest release on it and when it was checked; check, install, restart, and the kernel when the channel's differs; the daily check, on or off |
@@ -48,6 +48,18 @@ Open that address in a browser. A browser the phone has not seen gets one page o
 **Passwords go one way only.** A password box is always empty and says only "Set" or "Not set"; leaving it empty keeps the one that is set. That goes for SIP passwords and for any app setting its manifest calls a password.
 
 **Pasting a key** is the easy way to get SSH access: turn SSH on, paste the line from `~/.ssh/id_ed25519.pub`, done. The ten-minute password door on the phone's screen ([access.md](access.md)) is still there for when there is no browser.
+
+## An app's files
+
+An app whose manifest has `files` ([app-protocol.md](app-protocol.md#the-manifest)) gets a Files part on the Apps page: for each file its label, its size or "Not there yet", Download, and a box to upload another in its place.
+
+![an app's files](img/web-app-files.png)
+
+- The file lives in the app's own folder, `/data/appdata/<id>/<name>`, owned by the app's user, mode 600. An upload is written beside it, synced and renamed over it; the one before is kept as `<name>.old`.
+- **No bigger than its manifest's `max`, and never over 1 MB.** The ceiling is `APP_FILE_MAX` in `shell/shell.h`; the server takes a form that size and a little more on `/apps/file` (`MAX_APP_FILE_BODY` in `webconfig/web.h`). A bigger one is read to the end and dropped, and the page says so.
+- Only the names the manifest gives, and nothing outside the folder. The app owns its folder, so the page follows no link there: a file is made new (`O_EXCL`) before it is renamed into place, and a download opens it without following a link and, as root, only if the app's user owns it.
+- The page does not look inside a file: the app checks it when it reads it. An app that is open is not closed; it can have the kernel tell it of the new file (inotify), or read it next time it starts.
+- App files are not in the [backup file](#the-backup-file).
 
 ## Staying in step with the phone's screens
 

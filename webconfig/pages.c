@@ -10,6 +10,7 @@
  */
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1392,6 +1393,122 @@ static void app_settings_form(struct req *r, const struct manifest *m)
       "<button type='submit' name='defaults' value='yes' formnovalidate>Reset to defaults</button></div></form></details>");
 }
 
+/* ---------- an app's files: what its manifest offers, in its own folder (docs/web.md) ---------- */
+
+static const struct manifest_file *app_file(const struct manifest *m, const char *name)
+{
+    for (int k = 0; m && k < m->nfiles; k++)
+        if (!strcmp(m->files[k].name, name)) return &m->files[k];
+    return NULL;
+}
+
+/* the app's folder holds the file; the app owns the folder, so its contents are looked at
+ * without following a link, and when run as root only a file the app owns is given out */
+static int app_file_open(const struct manifest *m, const char *name, struct stat *st)
+{
+    char path[400];
+    snprintf(path, sizeof path, "%s/%s/%s", opt.data, m->id, name);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    if (fstat(fd, st) < 0 || !S_ISREG(st->st_mode) || (geteuid() == 0 && st->st_uid != manifest_uid(m->id))) {
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    return fd;
+}
+
+static void app_files_form(struct req *r, const struct manifest *m)
+{
+    H("<details class='sub'><summary>Files</summary>");
+    for (int k = 0; k < m->nfiles; k++) {
+        const struct manifest_file *mf = &m->files[k];
+        struct stat st;
+        int fd = app_file_open(m, mf->name, &st);
+        H("<p><b>%s</b> <span class='mono small'>%s</span> <span class='dim small'>", mf->label, mf->name);
+        if (fd >= 0) H("%l KB</span> <a class='button small' href='/apps/file?id=%u&amp;name=%u'>Download</a></p>", (long)(st.st_size + 1023) / 1024, m->id, mf->name);
+        else H("Not there yet</span></p>");
+        if (fd >= 0) close(fd);
+        form_begin(r, "/apps/file", "enctype='multipart/form-data' class='inline'");
+        H("<input type='hidden' name='id' value='%s'><input type='hidden' name='name' value='%s'>"
+          "<label class='field'><span>Upload %s</span><input type='file' name='file' required>"
+          "<small>Up to %l KB. Replaces the one there; that is kept as %s.old.</small></label>"
+          "<button type='submit'>Upload</button></form>", m->id, mf->name, mf->label, (mf->max + 1023) / 1024, mf->name);
+    }
+    H("</details>");
+}
+
+static void get_app_file(struct req *r)
+{
+    char id[64], name[64];
+    struct stat st;
+    snprintf(id, sizeof id, "%s", query(r, "id"));
+    snprintf(name, sizeof name, "%s", query(r, "name"));
+    scan_apps();
+    const struct manifest *m = manifest_id_ok(id) ? installed(id) : NULL;
+    int fd = m && app_file(m, name) ? app_file_open(m, name, &st) : -1;
+    if (fd < 0 || st.st_size > APP_FILE_MAX) {
+        if (fd >= 0) close(fd);
+        flash(r, 1, "Not downloaded: %s.", fd >= 0 ? "the file is too big" : !m || !app_file(m, name) ? "no such file" : "the app has no such file yet");
+        redirect(r, "/apps");
+        return;
+    }
+    char *b = malloc((size_t)st.st_size + 1);
+    ssize_t got = b ? read(fd, b, (size_t)st.st_size) : -1;
+    close(fd);
+    if (got != st.st_size) {
+        free(b);
+        flash(r, 1, "Not downloaded: %s.", strerror(errno ? errno : EIO));
+        redirect(r, "/apps");
+        return;
+    }
+    page_reset();
+    raw(b, (size_t)got);
+    free(b);
+    logmsg("app %s: %s downloaded", id, name);
+    send_file(r, "application/octet-stream", name);
+}
+
+/* the file the owner chose, in place of the app's own: written beside it, synced, renamed over
+ * it, the one before kept as NAME.old, owned by the app as the rest of its folder is */
+static void post_app_file(struct req *r)
+{
+    char id[64], name[64], dir[300], path[400], tmp[410], old[410];
+    size_t len = 0;
+    scan_apps();
+    const struct manifest *m = line(r, "id", id, sizeof id) && manifest_id_ok(id) ? installed(id) : NULL;
+    const struct manifest_file *mf = m && line(r, "name", name, sizeof name) ? app_file(m, name) : NULL;
+    const char *data = form_bytes(r, "file", &len);
+    if (!mf) { flash(r, 1, "Not uploaded: no such file."); redirect(r, "/apps"); return; }
+    if (!data || !len) { flash(r, 1, "Not uploaded: no file chosen, or it is empty."); redirect(r, "/apps"); return; }
+    if ((long)len > mf->max) { flash(r, 1, "Not uploaded: %s may be %ld KB at most.", mf->label, (mf->max + 1023) / 1024); redirect(r, "/apps"); return; }
+    uid_t uid = manifest_uid(m->id);
+    snprintf(dir, sizeof dir, "%s/%s", opt.data, m->id);
+    mkdir(opt.data, 0755);
+    if (mkdir(dir, 0700) == 0 && geteuid() == 0 && chown(dir, uid, uid) < 0) logmsg("chown %s: %s", dir, strerror(errno));
+    snprintf(path, sizeof path, "%s/%s", dir, mf->name);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    snprintf(old, sizeof old, "%s.old", path);
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    int ok = fd >= 0 && write(fd, data, len) == (ssize_t)len && (geteuid() != 0 || fchown(fd, uid, uid) == 0) && fsync(fd) == 0;
+    int e = errno;
+    if (fd >= 0 && close(fd) < 0 && ok) { ok = 0; e = errno; }
+    if (ok) {
+        unlink(old);
+        if (link(path, old) < 0) { /* nothing there before: nothing to keep */ }
+        if (rename(tmp, path) < 0) { ok = 0; e = errno; }
+    }
+    if (!ok) {
+        unlink(tmp);
+        flash(r, 1, "%s not uploaded: %s.", mf->label, strerror(e));
+    } else {
+        logmsg("app %s: %s uploaded, %zu bytes", m->id, mf->name, len);
+        flash(r, 0, "%s uploaded, %zu KB.", mf->label, (len + 1023) / 1024);
+    }
+    redirect(r, "/apps");
+}
+
 static void page_apps(struct req *r)
 {
     static char out[512 * 1024];
@@ -1470,6 +1587,7 @@ static void page_apps(struct req *r)
             }
             H("</div>");
             if (m && m->nsettings) app_settings_form(r, m);
+            if (m && m->nfiles) app_files_form(r, m);
             H("</div>");
         }
     }
@@ -2366,6 +2484,8 @@ const struct route routes[] = {
     {"POST", "/apps/remove", post_app_change},
     {"POST", "/apps/update-all", post_app_update_all},
     {"POST", "/apps/settings", post_app_settings},
+    {"GET", "/apps/file", get_app_file},
+    {"POST", "/apps/file", post_app_file},
     {"POST", "/apps/feeds/add", post_feed_add},
     {"POST", "/apps/feeds/remove", post_feed_remove},
     {"POST", "/apps/feeds/name", post_feed_name},

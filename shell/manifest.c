@@ -25,6 +25,25 @@ int manifest_id_ok(const char *id)
     return 1;
 }
 
+int manifest_file_name_ok(const char *name)
+{
+    if (!*name || *name == '.' || strlen(name) > 63) return 0;
+    for (; *name; name++)
+        if (!((*name >= 'a' && *name <= 'z') || (*name >= 'A' && *name <= 'Z') || (*name >= '0' && *name <= '9') ||
+              *name == '-' || *name == '.' || *name == '_'))
+            return 0;
+    return 1;
+}
+
+/* An unprivileged user for each app, the same one every time: there is no
+ * account database to keep, the number comes from the id. */
+uid_t manifest_uid(const char *id)
+{
+    unsigned h = 2166136261u;
+    for (; *id; id++) h = (h ^ (unsigned char)*id) * 16777619u;
+    return 20000 + h % 10000;
+}
+
 const char *const manifest_categories[MANIFEST_CATEGORIES] = {"General", "Games", "Radio", "Tools", "Media"};
 
 /* An app without a category, or with one this firmware does not know (a newer
@@ -123,6 +142,22 @@ int manifest_read(const char *dir, struct manifest *m, char *err, size_t errn)
             strcpy(m->setting_type[m->nsettings], "text");
         m->setting_label[m->nsettings] = strdup(label);
         m->settings[m->nsettings++] = strdup(kv);
+    }
+
+    /* "files": what the owner may put in the app's folder from the web page. A name that is not
+     * a plain file name, or one already given, is left out; a "max" over APP_FILE_MAX is cut to it. */
+    for (const char *v = t48_json_first(t48_json_get(txt, e, "files"), e); v && m->nfiles < MANIFEST_FILES;
+         v = t48_json_next(v, e)) {
+        struct manifest_file *mf = &m->files[m->nfiles];
+        double max;
+        int dup = 0;
+        if (!t48_json_str(t48_json_get(v, e, "name"), e, mf->name, sizeof mf->name) || !manifest_file_name_ok(mf->name)) continue;
+        for (int k = 0; k < m->nfiles; k++) dup |= !strcmp(m->files[k].name, mf->name);
+        if (dup) continue;
+        if (!t48_json_str(t48_json_get(v, e, "label"), e, mf->label, sizeof mf->label) || !mf->label[0])
+            memcpy(mf->label, mf->name, sizeof mf->label);   /* the same size */
+        mf->max = t48_json_num(t48_json_get(v, e, "max"), e, &max) && max >= 1 && max < APP_FILE_MAX ? (long)max : APP_FILE_MAX;
+        m->nfiles++;
     }
 
     char icon[128];
