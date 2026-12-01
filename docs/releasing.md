@@ -9,16 +9,16 @@ Phones never install anything by themselves. They check their channel once a day
 | `testing` | the newest build of `main`: rolling pre-release `system-latest` | every push to `main` that changes more than docs |
 | `stable` | the newest `v*` release (GitHub's "Latest") | pushing a `v*` tag |
 
-Each channel is a folder with `VERSION`, `SHA256SUMS`, `system.img` and one kernel per model (`T48S-kernel.uimg`, `T46S-kernel.uimg`). The system image is shared; each phone takes only its own model's kernel. A phone follows `stable` unless its owner picks `testing` (Settings, Update, or `t48-update channel testing`). More in [install.md](install.md#updates-and-fallback).
+Each channel is a folder with `VERSION`, `SHA256SUMS`, `system.img` and one kernel per model (`T48S-kernel.uimg`, `T46S-kernel.uimg`). The system image is shared; each phone takes only its own model's kernel. Each also has the app SDK from the same commit, `t48s-sdk.tar.gz`, which phones do not fetch (`system-latest` also has `t48s-sdk.tar.gz.sha256`). A phone follows `stable` unless its owner picks `testing` (Settings, Update, or `t48-update channel testing`). More in [install.md](install.md#updates-and-fallback).
 
 Other rolling pre-releases, also from builds of `main`:
 
 - `t46s-latest`: the T46S stick, `t46s-stick.zip`.
-- `sdk-latest`: the app SDK, rebuilt only by a run started by hand on `main`, or a tag.
+- `sdk-latest`: the app SDK, rebuilt only by a run started by hand on `main`, or a tag. The newest build's SDK is on `system-latest` too, for apps in testing (below).
 
 ## A testing release
 
-Merge to `main`. CI builds and moves `system-latest` and `t46s-latest` to that commit, in about half an hour. Pushes that change only docs do not build.
+Merge to `main`. CI builds and moves `system-latest` (with its SDK) and `t46s-latest` to that commit, in about half an hour. Pushes that change only docs do not build.
 
 To rebuild without a commit, or to refresh `sdk-latest`: `gh workflow run build.yml --ref main`.
 
@@ -54,4 +54,4 @@ On `testing`, revert on `main` and let CI publish.
 - Release files never contain SSH keys or passwords. CI builds without them; never upload a build from your own machine.
 - Do not edit or delete the rolling tags by hand; CI force-moves them.
 - No `pull_request` triggers in CI without the owner's agreement: the runners must not run outside code.
-- Apps are separate: every push to `main` of [yealink-t48s-apps](https://github.com/M0LTE/yealink-t48s-apps) rebuilds the feed on GitHub Pages straight away. Its CI builds against `sdk-latest` unless a release tag is set in its workflow.
+- Apps are separate: every push to `main` or `testing` of [yealink-t48s-apps](https://github.com/M0LTE/yealink-t48s-apps) rebuilds its feeds on GitHub Pages straight away. Its stable feed builds against `sdk-latest` unless a release tag is set in its workflow; its Testing feed builds against the SDK on `system-latest`, so an app can use what a change to `main` added to the app protocol as soon as testing phones have it.
