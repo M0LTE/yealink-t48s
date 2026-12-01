@@ -29,8 +29,8 @@ row memo | grep -q "^memo  *1.0.0  *1.0.0 .* installed  *Official " && pass "off
 row clock | grep -q "^clock  *0.1.0  *-  .* builtin  *-  " && pass "official up: a feed offering clock 9.9.9 cannot replace the built-in clock" || fail "clock: $(row clock)"
 if app update clock >/dev/null 2>&1; then fail "clock updated from another feed"; fi
 [ ! -e "$T/inst/clock" ] && pass "update clock: refused, nothing installed" || fail "clock installed"
-app --machine list | grep -q "^app	memo	.*	Official	hostile$" && pass "the other feed is named as also having it" || fail "machine: $(app --machine list | grep memo)"
-app --machine list | grep "^app	clock	" | grep -q "	-	-$" && pass "and nothing about the built-in clock" || fail "clock machine line"
+app --machine list | grep -q "^app	memo	.*	Official	hostile	-$" && pass "the other feed is named as also having it" || fail "machine: $(app --machine list | grep memo)"
+app --machine list | grep "^app	clock	" | grep -q "	-	-	-$" && pass "and nothing about the built-in clock" || fail "clock machine line"
 
 official "$B/feeds/none"                                # the official feed down
 row memo | grep -q "^memo  *1.0.0  *-  .* installed  *Official " && pass "official down: still no update from the other feed" || fail "memo down: $(row memo)"
@@ -64,16 +64,16 @@ row memo | grep -q "^memo  *2.0.0  *1.0.0  .* installed " && pass "from a file: 
 # a feed cannot take the official feed's name
 mkdir -p "$T/Official" && cp "$B/feeds/hostile/"* "$T/Official/"
 cfg set feed url2 "file://$T/Official/index.json"
-app --machine list | grep -q "	Official	hostile,Official-2$" && pass "a feed named Official is shown as Official-2" || fail "names: $(app --machine list | grep memo)"
+app --machine list | grep -q "	Official	hostile,Official-2	-$" && pass "a feed named Official is shown as Official-2" || fail "names: $(app --machine list | grep memo)"
 
 # nor can its owner call it Official, even by writing the setting by hand; a name that will do is used
 for n in Official OFFICIAL official-2 "two words" "a,b"; do
     cfg set feed name1 "$n"
-    app --machine list | grep -q "	Official	hostile,Official-2$" || fail "name1=$n: $(app --machine list | grep memo)"
+    app --machine list | grep -q "	Official	hostile,Official-2	-$" || fail "name1=$n: $(app --machine list | grep memo)"
 done
 pass "a feed named Official, or a name that is not one word, keeps its host's name"
 cfg set feed name1 Testing
-app --machine list | grep -q "	Official	Testing,Official-2$" && pass "a feed named by its owner is called that" || fail "named: $(app --machine list | grep memo)"
+app --machine list | grep -q "	Official	Testing,Official-2	-$" && pass "a feed named by its owner is called that" || fail "named: $(app --machine list | grep memo)"
 cfg set feed name2 testing
-app --machine list | grep -q "	Official	Testing,testing-2$" && pass "two feeds given one name are still told apart" || fail "same name: $(app --machine list | grep memo)"
+app --machine list | grep -q "	Official	Testing,testing-2	-$" && pass "two feeds given one name are still told apart" || fail "same name: $(app --machine list | grep memo)"
 echo "all feed trust tests passed"

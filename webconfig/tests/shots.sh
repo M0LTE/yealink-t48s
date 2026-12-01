@@ -58,6 +58,13 @@ printf '%s\n' '{"id": "radio", "name": "Radio", "version": "0.1.0", "api": 1, "e
     ' "description": "A radio control head", "files": [{"name": "codeplug.json", "label": "Code plug", "max": 1048576}]}' > "$T/installed/radio/manifest.json"
 : > "$T/installed/radio/radio"
 python3 -c 'import sys; sys.stdout.write("{\"format\": \"radio-codeplug\"}" + " " * 12000 + "\n")' > "$T/appdata/radio/codeplug.json"
+# and its modules (API level 9), put in by hand as the feeds here have none
+for m in m17:M17 kv4p:KV4P; do
+    mkdir -p "$T/installed/radio.${m%%:*}"
+    printf '{"id": "radio.%s", "name": "%s", "version": "0.1.0", "api": 9, "exec": "%s", "module_of": "radio", "description": "%s for Radio"}\n' \
+        "${m%%:*}" "${m#*:}" "${m%%:*}" "${m#*:}" > "$T/installed/radio.${m%%:*}/manifest.json"
+    : > "$T/installed/radio.${m%%:*}/${m%%:*}"
+done
 # the stand-in for t48-update (tests/update.sh), with a release the daily check has found
 mkdir -p "$T/update"
 printf 'latest=20261126-1a2b3c4\nupdate=yes\nkernel=same\nchecked=%s\n' "$now" > "$T/update/latest"

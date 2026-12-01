@@ -1,0 +1,11 @@
+{
+  "id": "modhost",
+  "name": "Module host",
+  "version": "1.0.0",
+  "description": "Says which modules it was given (a test)",
+  "api": 9,
+  "screen": "any",
+  "exec": "modhost",
+  "category": "Tools",
+  "permissions": []
+}

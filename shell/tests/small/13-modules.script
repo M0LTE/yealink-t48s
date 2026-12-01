@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Modules on the small screen (API level 9): as tests/26-modules.script, each module straight
+# after its app, saying whose it is, and the app's page listing its modules.
+run ./t48-config --config simdata/config set feed url file://$PWD/feeds/10/index.json
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install modhost > /dev/null
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install modhost.extra > /dev/null
+wait 2500
+key soft1
+expect launcher
+# Clock, Crasher, Module host, Get apps: no tile for a module
+key right
+key right
+key right
+key soft1
+expectstate settings.page store
+waitstate store.modhost.extra installed 5000
+# Clock, Crasher, Orphan (its app is in no feed), then Tools: Module host and its modules
+key down
+key down
+key down
+expectstate settings.row Module_host
+key down
+expectstate settings.row Extra
+expectstate storemod.modhost.extra modhost
+shot shots/t46s-apps-modules.png
+key up
+key soft1
+expectstate settings.page storeapp
+shot shots/t46s-apps-module-host.png
+key soft4
+key soft4
+expect launcher
+quit

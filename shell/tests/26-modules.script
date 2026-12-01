@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Modules (API level 9, docs/app-protocol.md#modules), against feeds 10 and 11 made by
+# tests/mkfeeds.sh: a module goes in only beside its app, is listed under it and never in
+# the launcher, is handed to the app in T48_MODULES, closes the app when it changes, and
+# goes when the app goes.
+run mkdir -p simdata && ln -sfn $PWD/feeds/10 simdata/feed
+run ./t48-config --config simdata/config set feed url file://$PWD/simdata/feed/index.json
+wait 200
+
+# ---- a module needs its app ----
+run ! ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install modhost.extra > simdata/out 2>&1
+run grep -q "Extra is a module of Module host: install Module host first" simdata/out
+run ! ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install orphan.mod > simdata/out 2>&1
+run grep -q "Orphan is a module of nothere: install nothere first" simdata/out
+run test ! -e simdata/installed/modhost.extra
+
+# ---- the app, then its modules ----
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install modhost > /dev/null
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install modhost.extra > /dev/null
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state install modhost.more > /dev/null
+# listed with the app each is a module of, as the last field
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state --machine list > simdata/list
+run awk -F '\t' '$2 == "modhost.extra" && $8 == "installed" && $14 == "modhost" { ok = 1 } END { exit !ok }' simdata/list
+run awk -F '\t' '$2 == "orphan.mod" && $8 == "available" && $14 == "nothere" { ok = 1 } END { exit !ok }' simdata/list
+run awk -F '\t' '$2 == "modhost" && $14 == "-" { ok = 1 } END { exit !ok }' simdata/list
+wait 1500
+
+# ---- the store lists them under their app; the launcher has the app alone ----
+key ok
+expect launcher
+# Clock, Crasher, Module host, then Get apps: no tile for a module
+key right
+key right
+key right
+key ok
+expect settings
+expectstate settings.page store
+waitstate store.modhost.extra installed 5000
+expectstate storemod.modhost.extra modhost
+expectstate storemod.modhost.more modhost
+expectstate storemod.orphan.mod nothere
+expectstate storemod.modhost -
+expectstate installed.modhost.extra 1.0.0
+shot shots/apps-modules.png
+# the app's own page lists its modules; Clock, Crasher, Orphan, then Module host
+key down
+key down
+key down
+expectstate settings.row Module_host
+key ok
+expectstate settings.page storeapp
+shot shots/apps-module-host.png
+key x
+expectstate settings.page store
+key x
+expect launcher
+
+# ---- the app is told where its modules are, in order of id ----
+key left
+key ok
+expect app
+expectstate appid modhost
+waitlog modhost: modules
+run grep -q "modhost: modules .*/simdata/installed/modhost.extra:.*/simdata/installed/modhost.more$" sim.log
+run grep -q "modhost: modhost.extra has a manifest" sim.log
+run grep -q "modhost: modhost.more has a manifest" sim.log
+
+# ---- a module updated while the app is open: the app is closed ----
+run ln -sfn $PWD/feeds/11 simdata/feed
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state update modhost.extra > /dev/null
+waitlog watch: modhost, or a module of it, was added, removed or replaced while open: closing it
+waitstate app none 5000
+wait 1500
+expectstate installed.modhost.extra 1.1.0
+
+# ---- a module alone can go; the app with the rest when it goes ----
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state remove modhost.more > /dev/null
+run test ! -e simdata/installed/modhost.more && test -e simdata/installed/modhost
+run ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state --machine remove modhost > simdata/out
+run grep -q "^done modhost.extra -$" simdata/out && grep -q "^done modhost -$" simdata/out
+run test ! -e simdata/installed/modhost.extra && test ! -e simdata/installed/modhost

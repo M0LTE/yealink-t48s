@@ -16,6 +16,7 @@ Open **Apps**, then the last tile, **Get apps** (also Settings, Apps; and the Ap
 - Apps that are part of the firmware (the clock) cannot be removed.
 - Installing, updating or removing the app that is open closes it first.
 - The feeds are under **Feeds** at the foot of the same screen ([below](#feeds)).
+- Modules are listed under the app they belong to ([below](#modules)).
 
 | | |
 |---|---|
@@ -42,13 +43,30 @@ Issue [#81](https://github.com/M0LTE/yealink-t48s/issues/81). The official feed,
 - **Stored** in `/data/config/feed`: `url1` to `url7`, in the order added, each with its name, if it has one, beside it as `name1` to `name7` (`name` for the old `url`, below). A name that is not one the Name row would take, written there by hand, is ignored. Firmware before names ignores them.
 - **The old single feed setting.** Before this, `url` in that file replaced the official feed. It is now kept as the first added feed, after the official one, and left where it is, so a phone taken back to older firmware still uses it as before. Removing it on the Feeds page clears it.
 
+## Modules
+
+A module extends one app and is run by it, never by the shell ([app-protocol.md](app-protocol.md#modules)). In the app manager it is a package like an app, with these differences:
+
+| | |
+|---|---|
+| ![modules under their app](img/apps-modules.png) | ![an app's page with its modules](img/apps-module-host.png) |
+| ![the same on the T46S](img/t46s-apps-modules.png) | ![on the web setup page](img/web-app-modules.png) |
+
+- It is listed straight after its app, in its app's group, and says whose it is: "Module of Radio". An app's page lists its modules.
+- It installs only when its app is installed. Until then its page says "A module of Radio: install Radio first", and `t48-app install` refuses it the same way.
+- It has no Open, no launcher tile and no settings. Its permissions are its app's.
+- Removing the app removes its modules first. A module can be removed on its own.
+- Installing, updating or removing a module closes its app if it is open.
+- Update all, the daily check and the home screen's count of updates include modules.
+- A module needs API level 9. Firmware before it shows "needs newer firmware" and installs nothing.
+
 ## What is checked before an app is installed
 
 1. The feed's address must be `https://`. curl does the download, with mbedTLS and the image's CA bundle.
-2. The app's `api` in the feed must not be higher than the level this shell speaks (4 today). A newer app is listed as "needs newer firmware" and has no Install button.
+2. The app's `api` in the feed must not be higher than the level this shell speaks (9 today). A newer app is listed as "needs newer firmware" and has no Install button.
 3. The package must have exactly the `size` and `sha256` the feed it comes from gives. If not it is thrown away and the owner is told.
 4. The package must hold one folder, named with a proper app id, with only plain files and folders inside it: no links, no devices, nothing that climbs out with `..`. The shell unpacks the tar itself rather than trusting a tar program with that.
-5. The manifest inside must read properly, have the id the feed said, an API level this shell speaks, and a program to run.
+5. The manifest inside must read properly, have the id the feed said, an API level this shell speaks, and a program to run. A module's app must be installed, and an app may not replace a module of the same id, nor a module an app.
 
 Only then is the app moved into `/data/apps` with a rename, so a half-installed app is never visible, and a failed update leaves the old version in place.
 
@@ -64,11 +82,12 @@ Only then is the app moved into `/data/apps` with a rename, so a half-installed 
 | `apps[].api` | refused if higher than the shell's |
 | `apps[].name`, `version`, `description`, `permissions` | shown to the owner |
 | `apps[].category` | the group it is listed under; General when absent (issue [#30](https://github.com/M0LTE/yealink-t48s-apps/issues/30)). Firmware before it ignores the field |
+| `apps[].module_of` | the app a module belongs to ([Modules](#modules)); absent for an app |
 
 ## On the command line
 
 ```
-t48-app list                  # installed, and what the feeds have, with each app's feed and category
+t48-app list                  # installed, and what the feeds have, with each app's feed and category; a module says whose it is
 t48-app install hello         # from the first feed that has it
 t48-app --from m0lte.github.io install hello   # from that feed, by its name in list: for an app not installed
 t48-app install /tmp/my-0.1.0.t48app    # a file copied to the phone: no checksum to check it against
@@ -79,7 +98,7 @@ t48-app check                 # "2 updates", with ", 1 feed not reached" if one 
 t48-app --feed https://example.org/apps/index.json list    # that feed instead of the list; --feed again for more
 ```
 
-`list --machine` gives a `feederror NAME: REASON` line for each feed that could not be read, before the apps, then one tab-separated line per app; the last two fields are the app's feed and the other feeds that have it (commas between, `-` for none). Readers ignore fields they do not know.
+`list --machine` gives a `feederror NAME: REASON` line for each feed that could not be read, before the apps, then one tab-separated line per app; the last three fields are the app's feed, the other feeds that have it (commas between, `-` for none), and the app it is a module of (`-` for an app). Readers ignore fields they do not know. Removing an app with modules gives a `done` line for each module, then one for the app.
 
 Each time `t48-app` reads the feeds it keeps what each offers in `/data/phone/app-offers` (a feed it could not read keeps what it offered last time). The home screen and the web setup page count updates from that against what is installed, so the count goes as soon as an app is updated or removed. The daily check ([install.md](install.md#the-daily-check)) runs `t48-app check` once a night; nothing is installed by itself.
 
@@ -93,6 +112,7 @@ Each time `t48-app` reads the feeds it keeps what each offers in `/data/phone/ap
 - Categories: [`tests/23-app-categories.script`](../shell/tests/23-app-categories.script) and the T46S's [`tests/small/09-app-categories.script`](../shell/tests/small/09-app-categories.script) against a feed of apps in several categories, one only in the feed and one this firmware does not know; `webconfig/tests` the same on the web page; [`tools/test-pack.sh`](../tools/test-pack.sh) the packer's check and index.
 - `make -C shell check-live RUNNER=qemu-arm` uses the real feed: installs hello, links and waterfall from the Apps screen and starts each one (they are the phone's ARM programs, hence qemu).
 - On the phone: below.
+- [`tests/26-modules.script`](../shell/tests/26-modules.script): modules against feeds 10 and 11. A module refused before its app, listed under it and not in the launcher, handed to it in `T48_MODULES` in order of id, its update closing the open app, and removed with the app. The web setup page's side is `test_75_modules` in [`webconfig/tests/test_web.py`](../webconfig/tests/test_web.py).
 
 ## On the phone (2026-11-23)
 

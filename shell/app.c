@@ -51,6 +51,7 @@ static struct {
     char dir[256];            /* its folder, and which folder that was when it started */
     dev_t dir_dev;
     ino_t dir_ino;
+    char modules_sig[2048];   /* its modules' folders when it started (manifest_modules_now) */
     long long deadline;       /* for STARTING, PAUSING and QUITTING */
     const char *kill_reason;  /* set when the shell kills it for misbehaving */
     int flip_late;            /* the screen has failed to report a flip, and the log says so */
@@ -92,8 +93,12 @@ int app_fd(void) { return app.state == APP_NONE ? -1 : app.sock; }
 int app_folder_changed(void)
 {
     struct stat st;
+    char paths[2048], sig[sizeof app.modules_sig];
     if (app.state == APP_NONE) return 0;
-    return stat(app.dir, &st) < 0 || st.st_dev != app.dir_dev || st.st_ino != app.dir_ino;
+    if (stat(app.dir, &st) < 0 || st.st_dev != app.dir_dev || st.st_ino != app.dir_ino) return 1;
+    /* a module of it installed, updated or removed (level 9): it runs them, so it starts again with the new set */
+    manifest_modules_now(opt.apps, app.id, paths, sizeof paths, sig, sizeof sig);
+    return strcmp(sig, app.modules_sig) != 0;
 }
 const uint32_t *app_pixels(void) { return app.buf; }
 int app_w(void) { return app.w; }
@@ -464,6 +469,10 @@ int app_launch(const struct manifest *m)
     if (manifest_may(m, "audio-out") && (sound_fd = make_sound()) < 0) logmsg("app %s: no sound: %s", m->id, strerror(errno));
     if (manifest_may(m, "audio-in") && (mic_fd = make_mic()) < 0) logmsg("app %s: no microphone: %s", m->id, strerror(errno));
 
+    /* its modules (level 9), which it runs itself: where they are, and how they were when it started */
+    char modules[2048], modules_sig[sizeof app.modules_sig];
+    manifest_modules_now(opt.apps, m->id, modules, sizeof modules, modules_sig, sizeof modules_sig);
+
     /* the app's own folder */
     uid_t uid = manifest_uid(m->id);
     mkdir(opt.data, 0755);
@@ -515,6 +524,8 @@ int app_launch(const struct manifest *m)
         if (mc >= 0) setenv(T48_ENV_MIC, "8", 1);
         setenv(T48_ENV_APP_ID, m->id, 1);
         setenv(T48_ENV_APP_DATA, data, 1);
+        if (modules[0]) setenv(T48_ENV_MODULES, modules, 1);
+        else unsetenv(T48_ENV_MODULES);
         setenv("HOME", data, 1);
         signal(SIGPIPE, SIG_DFL);
         if (opt.runner) execlp(opt.runner, opt.runner, path, (char *)NULL);
@@ -555,6 +566,7 @@ int app_launch(const struct manifest *m)
     snprintf(app.dir, sizeof app.dir, "%s", m->dir);
     if (stat(app.dir, &st) == 0) { app.dir_dev = st.st_dev; app.dir_ino = st.st_ino; }
     else { app.dir_dev = 0; app.dir_ino = 0; }
+    snprintf(app.modules_sig, sizeof app.modules_sig, "%s", modules_sig);
     app.deadline = t48_now_ms() + START_MS;
     logmsg("app %s started, pid %d%s, %dx%d%s", m->id, (int)pid, geteuid() == 0 ? " as its own user" : "", w, h,
            w == SW && h == SH ? "" : " fitted to the screen");

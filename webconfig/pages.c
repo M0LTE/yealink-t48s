@@ -1509,6 +1509,68 @@ static void post_app_file(struct req *r)
     redirect(r, "/apps");
 }
 
+/* one app's card on the Apps page, from its line of t48-app list. f[13]: the app a module
+ * (level 9) belongs to, or "-"; parent: that app's line, or NULL when the list has not got it */
+static int app_card(struct req *r, char **f, char **parent)
+{
+    int updates = 0;
+    const char *id = f[1], *st = f[7];
+    const struct manifest *m = installed(id);
+    const char *mod = f[13] && strcmp(f[13], "-") ? f[13] : NULL, *pname = parent ? parent[2] : mod;
+    int orphan = mod && !installed(mod);
+    long kb = (atol(f[6]) ? atol(f[6]) : atol(f[5])) / 1024 + 1;
+    updates += !strcmp(st, "update");
+    H("<div class='card app'><div class='apphead'><h2>%s</h2><span class='pill %r'>%r</span></div>", f[2],
+      !strcmp(st, "available") ? "" : !strcmp(st, "update") ? "warn" : !strcmp(st, "unsupported") ? "bad" : "good",
+      !strcmp(st, "available") ? "Available" : !strcmp(st, "update") ? "Update" : !strcmp(st, "unsupported") ? "Needs newer firmware" :
+      !strcmp(st, "builtin") ? "Built in" : "Installed");
+    if (mod) H("<p class='dim small'>Module of %s. It runs with %s's permissions.</p>", pname, pname);
+    if (strcmp(f[9], "-")) H("<p>%s</p>", f[9]);
+    H("<p class='dim small'>");
+    if (strcmp(f[3], "-")) H("Installed %s. ", f[3]);
+    if (strcmp(f[4], "-")) H("In the feed %s. ", f[4]);
+    int perms = strcmp(f[8], "-") && !mod;   /* a module's are its app's, said above */
+    H("%l KB. %r%s", kb, perms ? "Permissions: " : "", perms ? f[8] : "");
+    /* the feed it comes from; when more than one has it, the first, and the others named */
+    if (f[11] && strcmp(f[11], "-")) H("%r<span class='src'>Source: %s</span>", perms ? ". " : "", f[11]);
+    if (f[12] && strcmp(f[12], "-")) {
+        H(". Also in ");
+        for (char *a = f[12], *c; a; a = c) {
+            if ((c = strchr(a, ','))) *c++ = 0;
+            H("%s%r", a, c ? ", " : "");
+        }
+    }
+    H("</p><div class='actions'>");
+    if (!strcmp(st, "available") && orphan) H("<p class='dim'>Install %s first.</p>", pname);
+    else if (!strcmp(st, "available") || !strcmp(st, "update")) {
+        form_begin(r, !strcmp(st, "update") ? "/apps/update" : "/apps/install", "class='inline'");
+        H("<input type='hidden' name='id' value='%s'><button class='primary' type='submit'>%r</button></form>", id, !strcmp(st, "update") ? "Update" : "Install");
+    }
+    /* in more than one feed: Install takes the first; these the others, as on the phone */
+    if (!strcmp(st, "available") && !orphan && f[12] && strcmp(f[12], "-")) {
+        char also[200], *save = NULL;
+        snprintf(also, sizeof also, "%s", f[12]);
+        for (char *a = strtok_r(also, ",", &save); a; a = strtok_r(NULL, ",", &save)) {
+            form_begin(r, "/apps/install", "class='inline'");
+            H("<input type='hidden' name='id' value='%s'><input type='hidden' name='from' value='%s'><button type='submit'>Install from %s</button></form>", id, a, a);
+        }
+    }
+    if (!strcmp(st, "installed") || !strcmp(st, "update")) {
+        form_begin(r, "/apps/remove", "class='inline'");
+        {
+            const struct manifest *mods[MAX_MODULES];
+            const char *ask = mod ? "It can no longer be used." : manifest_modules_of(id, mods, MAX_MODULES) ? "Deletes its data, settings and modules." :
+                              "Deletes its data and settings.";
+            H("<input type='hidden' name='id' value='%s'><button type='submit' class='bad' data-ask='Remove %s? %r'>Remove</button></form>", id, f[2], ask);
+        }
+    }
+    H("</div>");
+    if (m && m->nsettings) app_settings_form(r, m);
+    if (m && m->nfiles) app_files_form(r, m);
+    H("</div>");
+    return updates;
+}
+
 static void page_apps(struct req *r)
 {
     static char out[512 * 1024];
@@ -1519,9 +1581,10 @@ static void page_apps(struct req *r)
     page_begin(r, "Apps", "/apps");
     /* one line per app (t48-app list --machine, shell/pkg.c): id, name, installed, in the feed,
      * download size, size on the phone, state, permissions, description, category, source
-     * (the feed it comes from), the other feeds that have it; any fields after those are
-     * for a newer page. Everything in them is from a feed or a package: shown as text. */
-    static char *line_f[T48_LIST_MAX][13];
+     * (the feed it comes from), the other feeds that have it, the app it is a module of
+     * (level 9); any fields after those are for a newer page. Everything in them is from
+     * a feed or a package: shown as text. */
+    static char *line_f[T48_LIST_MAX][14];
     int nlines = 0, used[MANIFEST_CATEGORIES] = {0}, groups = 0;
     for (char *p = out; p && *p && nlines < T48_LIST_MAX;) {
         char *nl = strchr(p, '\n'), **f = line_f[nlines];
@@ -1530,65 +1593,34 @@ static void page_apps(struct req *r)
         if (!strncmp(p, "feederror ", 10) && nerr < T48_FEEDS) snprintf(err[nerr++], sizeof err[0], "%s", p + 10);
         if (!strncmp(p, "app\t", 4)) {
             char *q = p;
-            for (int k = 0; k < 13 && q; k++) { f[k] = q; q = strchr(q, '\t'); if (q) *q++ = 0; }
+            for (int k = 0; k < 14 && q; k++) { f[k] = q; q = strchr(q, '\t'); if (q) *q++ = 0; }
         }
         p = nl ? nl + 1 : NULL;
         if (!f[9] || !manifest_id_ok(f[1])) continue;
-        groups += !used[manifest_category(f[10] ? f[10] : "")]++;
         nlines++;
+    }
+    /* a module listed with its app is in that app's group, so only the others make groups */
+    for (int n = 0; n < nlines; n++) {
+        char **f = line_f[n];
+        int listed = 0;
+        for (int k = 0; f[13] && strcmp(f[13], "-") && k < nlines; k++) listed |= !strcmp(line_f[k][1], f[13]);
+        if (!listed) groups += !used[manifest_category(f[10] ? f[10] : "")]++;
     }
     /* grouped by category as on the phone, with a heading only when there is more than one */
     for (int g = 0; g < MANIFEST_CATEGORIES; g++) {
         if (!used[g]) continue;
         if (groups > 1) H("<h2 class='group'>%r</h2>", manifest_categories[g]);
         for (int n = 0; n < nlines; n++) {
-            char **f = line_f[n];
+            char **f = line_f[n], **parent = NULL;
+            /* a module comes straight after its app, in that app's group */
+            for (int k = 0; f[13] && strcmp(f[13], "-") && k < nlines; k++)
+                if (!strcmp(line_f[k][1], f[13])) parent = line_f[k];
+            if (parent) continue;
             if (manifest_category(f[10] ? f[10] : "") != g) continue;
-            const char *id = f[1], *st = f[7];
-            const struct manifest *m = installed(id);
-            long kb = (atol(f[6]) ? atol(f[6]) : atol(f[5])) / 1024 + 1;
             shown++;
-            updates += !strcmp(st, "update");
-            H("<div class='card app'><div class='apphead'><h2>%s</h2><span class='pill %r'>%r</span></div>", f[2],
-              !strcmp(st, "available") ? "" : !strcmp(st, "update") ? "warn" : !strcmp(st, "unsupported") ? "bad" : "good",
-              !strcmp(st, "available") ? "Available" : !strcmp(st, "update") ? "Update" : !strcmp(st, "unsupported") ? "Needs newer firmware" :
-              !strcmp(st, "builtin") ? "Built in" : "Installed");
-            if (strcmp(f[9], "-")) H("<p>%s</p>", f[9]);
-            H("<p class='dim small'>");
-            if (strcmp(f[3], "-")) H("Installed %s. ", f[3]);
-            if (strcmp(f[4], "-")) H("In the feed %s. ", f[4]);
-            H("%l KB. %r%s", kb, strcmp(f[8], "-") ? "Permissions: " : "", strcmp(f[8], "-") ? f[8] : "");
-            /* the feed it comes from; when more than one has it, the first, and the others named */
-            if (f[11] && strcmp(f[11], "-")) H("%r<span class='src'>Source: %s</span>", strcmp(f[8], "-") ? ". " : "", f[11]);
-            if (f[12] && strcmp(f[12], "-")) {
-                H(". Also in ");
-                for (char *a = f[12], *c; a; a = c) {
-                    if ((c = strchr(a, ','))) *c++ = 0;
-                    H("%s%r", a, c ? ", " : "");
-                }
-            }
-            H("</p><div class='actions'>");
-            if (!strcmp(st, "available") || !strcmp(st, "update")) {
-                form_begin(r, !strcmp(st, "update") ? "/apps/update" : "/apps/install", "class='inline'");
-                H("<input type='hidden' name='id' value='%s'><button class='primary' type='submit'>%r</button></form>", id, !strcmp(st, "update") ? "Update" : "Install");
-            }
-            /* in more than one feed: Install takes the first; these the others, as on the phone */
-            if (!strcmp(st, "available") && f[12] && strcmp(f[12], "-")) {
-                char also[200], *save = NULL;
-                snprintf(also, sizeof also, "%s", f[12]);
-                for (char *a = strtok_r(also, ",", &save); a; a = strtok_r(NULL, ",", &save)) {
-                    form_begin(r, "/apps/install", "class='inline'");
-                    H("<input type='hidden' name='id' value='%s'><input type='hidden' name='from' value='%s'><button type='submit'>Install from %s</button></form>", id, a, a);
-                }
-            }
-            if (!strcmp(st, "installed") || !strcmp(st, "update")) {
-                form_begin(r, "/apps/remove", "class='inline'");
-                H("<input type='hidden' name='id' value='%s'><button type='submit' class='bad' data-ask='Remove %s? Deletes its data and settings.'>Remove</button></form>", id, f[2]);
-            }
-            H("</div>");
-            if (m && m->nsettings) app_settings_form(r, m);
-            if (m && m->nfiles) app_files_form(r, m);
-            H("</div>");
+            updates += app_card(r, f, NULL);
+            for (int k = 0; k < nlines; k++)
+                if (line_f[k][13] && !strcmp(line_f[k][13], f[1])) { shown++; updates += app_card(r, line_f[k], f); }
         }
     }
     if (!shown) H("<div class='card'><p class='dim'>No apps</p></div>");

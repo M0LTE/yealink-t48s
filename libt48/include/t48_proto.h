@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * The T48 app protocol, API level 8: what goes over the socket between the
+ * The T48 app protocol, API level 9: what goes over the socket between the
  * shell and an app. The written description is docs/app-protocol.md; this
  * header is the same thing for C programs.
  *
@@ -26,13 +26,15 @@
  * CALL_DO), for an app with the "override-phone" permission.
  * 8 added serial ports (PORT, PORT_OPEN, PORT_OPENED, an open port passed over the
  * socket), for an app with the "serial" permission. */
-#define T48_API_LEVEL 8
+#define T48_API_LEVEL 9
+#define T48_API_MODULES 9   /* the level a module needs ("module_of" in its manifest): older shells refuse it */
 
 /* The shell starts the app with these in its environment. */
 #define T48_ENV_SOCKET "T48_SOCKET_FD"   /* number of the socket file descriptor */
 #define T48_ENV_BUFFER "T48_BUFFER_FD"   /* number of the screen buffer file descriptor */
 #define T48_ENV_APP_ID "T48_APP_ID"      /* the id from the manifest */
 #define T48_ENV_APP_DATA "T48_APP_DATA"  /* the app's own writable folder */
+#define T48_ENV_MODULES "T48_MODULES"    /* level 9: the folders of the app's installed modules, with colons between; unset for none */
 #define T48_ENV_FONTS "T48_FONTS_FD"     /* level 2: number of the font file's descriptor (struct t48_fonts_hdr) */
 #define T48_ENV_FLIP "T48_FLIP_FD"       /* level 3: number of the flip buffers' descriptor (struct t48_msg_flipinfo) */
 #define T48_ENV_SOUND "T48_SOUND_FD"     /* level 4: number of the sound ring's descriptor (struct t48_sound_ring);

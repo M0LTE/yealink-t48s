@@ -410,6 +410,7 @@ void leds_tick(long long now);
 /* ---------- installed apps ---------- */
 
 #define MAX_APPS 64
+#define MAX_MODULES 64   /* installed modules of apps, all apps together (docs/app-protocol.md, Modules) */
 #define MAX_SETTINGS 16
 /* Files an app's manifest offers for the owner to put in its folder and take
  * out again, from the web setup page (docs/app-protocol.md, docs/web.md). */
@@ -430,6 +431,7 @@ struct manifest {
     int any_screen;      /* "screen": "any": it lays itself out for whatever size HELLO says */
     char description[160];
     char category[16];   /* as the manifest gives it, "" without one: manifest_category() reads it */
+    char module_of[64];  /* "module_of": the app this is a module of; "" for an app */
     char *settings[MAX_SETTINGS];  /* "key=default" */
     char *setting_label[MAX_SETTINGS];
     char setting_type[MAX_SETTINGS][12];   /* text, number, bool, password */
@@ -440,6 +442,17 @@ struct manifest {
 };
 extern struct manifest apps[MAX_APPS];
 extern int napps;
+/* modules (level 9): packages that extend an app and are run by it, never by the shell.
+ * manifests_scan() puts them here, so apps[] holds only what the launcher shows */
+extern struct manifest app_modules[MAX_MODULES];
+extern int nmodules;
+const struct manifest *manifest_find(const char *id);   /* an installed app or module */
+/* the installed modules of the app id, in folder order: how many, up to max */
+int manifest_modules_of(const char *id, const struct manifest **out, int max);
+/* the same read from the folders now rather than from the last scan, which is not
+ * redone while an app is open: their folders in order of id with colons between ("" for none), and a
+ * signature that changes when one is added, removed or replaced */
+void manifest_modules_now(const char *dirs, const char *id, char *paths, size_t pn, char *sig, size_t sn);
 void manifests_scan(const char *dirs);
 int manifest_id_ok(const char *id);
 int manifest_may(const struct manifest *m, const char *perm);
@@ -487,7 +500,7 @@ int app_launch(const struct manifest *m);  /* 0, or -1 with a reason in app_erro
 const char *app_error(void);
 enum app_state app_state(void);
 const char *app_id(void);                  /* "" if none */
-int app_folder_changed(void);              /* the running app was removed or replaced */
+int app_folder_changed(void);              /* the running app, or one of its modules, was added, removed or replaced */
 void app_pause(void);
 void app_resume(void);
 void app_quit(void);

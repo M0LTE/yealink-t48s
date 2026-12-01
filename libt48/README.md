@@ -16,6 +16,8 @@ make CC=$HOME/src-build/t48s/bin/armcc O=build-arm # the phone
 **Phone keys.** An app with the `override-phone` permission gets the handset (`T48_KEY_HOOK`: down lifted, up put down) and every phone key but the volume keys while it is in front, in place of starting a call, and `t48_audio_route()` moves its sound and microphone to the handset or headset (API level 7). `t48_phone_keys()` says whether it has them. A call does not pause it: after `t48_calls_take(1)` it gets `T48_EV_CALL` and answers (`t48_call_answer()`), rejects (`t48_call_reject()`, busy) or rings (`t48_call_ring()`); an app that has not called it has calls rejected busy while it is in front.
 **Serial ports.** `t48_ports()` and `t48_port_open()` give an app with the `serial` permission the USB serial adapters plugged into the phone, as ordinary terminals ([app-protocol.md](../docs/app-protocol.md#serial-ports)). [`examples/ports`](examples/ports) lists them, opens one and shows what it sends.
 
+**Modules.** An app whose manifest is named by other packages' `"module_of"` gets their folders in `T48_MODULES` (`getenv(T48_ENV_MODULES)`, colons between, in order of id) and runs their programs itself (API level 9, [app-protocol.md](../docs/app-protocol.md#modules)). libt48 has nothing more for them: how an app talks to its modules is its own business.
+
 **Lamps.** `t48_lamp()` sets one of the four lamps to a level, `t48_lamp_pattern()` hands the shell a fade to run, for an app with the `lamps` permission. [`examples/lamps`](examples/lamps) tries each.
 
 Run an app on a PC with the simulator: see [docs/shell.md](../docs/shell.md#the-simulator).

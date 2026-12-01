@@ -52,7 +52,17 @@ const [url, statusFile, out] = process.argv.slice(2);
   const radio = page.locator('.card.app', { has: page.locator('h2', { hasText: 'Radio' }) });
   await radio.locator('details.sub', { has: page.locator('summary', { hasText: 'Files' }) }).evaluate((d) => { d.open = true; });
   await radio.screenshot({ path: `${out}/web-app-files.png` });
-  // a change, and what the page says about it
+  // an app and its modules (API level 9), straight after it: the three cards together
+  await page.goto(url + '/apps');
+  const clip = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('.card.app')];
+    const at = cards.findIndex((c) => c.querySelector('h2').textContent === 'Radio');
+    const boxes = cards.slice(at, at + 3).map((c) => c.getBoundingClientRect());
+    const top = boxes[0].top, bottom = boxes[boxes.length - 1].bottom;
+    return { x: boxes[0].left, y: top + window.scrollY, width: boxes[0].width, height: bottom - top };
+  });
+  await page.screenshot({ path: `${out}/web-app-modules.png`, clip, fullPage: true });
+
   await page.goto(url + '/contacts');
   await page.fill('input[name=name]', 'Workshop');
   await page.fill('input[name=number]', '2002');
