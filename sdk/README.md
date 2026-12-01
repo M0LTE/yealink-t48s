@@ -17,6 +17,8 @@ export T48_SDK=$PWD/t48s-sdk
 
 Each firmware release (a `v*` tag) also carries `t48s-sdk.tar.gz`, built from the same commit as the firmware; use one of those when you want a fixed SDK. `sdk-latest` is updated by the build workflow when it is run by hand (`gh workflow run build.yml`) or for a release tag; its notes say which commit it came from. It runs on x86-64 Linux.
 
+Every build of `main` also puts its SDK on `system-latest`, the phones' testing channel ([releasing.md](../docs/releasing.md#channels)), at the same two names under `.../releases/download/system-latest/`. It speaks the app protocol level that testing phones have, which can be ahead of `sdk-latest`'s; the apps repository's Testing feed builds against it. An app that needs that level runs only on phones that have it.
+
 ## What is in it
 
 | | |

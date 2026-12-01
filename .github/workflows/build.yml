@@ -6,16 +6,18 @@
 # 3.6 (kernel/) is still built from the same root filesystem as a fallback, for
 # one release: Image-kexec-linux3.6. Artifacts on pushes to main; a release on a
 # v* tag. The SDK
-# is built only for tags and runs started by hand (gh workflow run build.yml); tags
-# and hand runs on main also update the rolling pre-release "sdk-latest" (sdk/README.md).
-# The same runs also make t48s-sources.tar.gz, the source that goes with the
-# binaries (NOTICE.md).
+# is built for tags, builds of main and runs started by hand (gh workflow run
+# build.yml); tags and hand runs on main also update the rolling pre-release
+# "sdk-latest" (sdk/README.md). Tags and hand runs also make t48s-sources.tar.gz,
+# the source that goes with the binaries (NOTICE.md).
 # Every build of main (pushed or started by hand) also updates the rolling
 # pre-release "system-latest": the system image and each model's kernel for the
 # kernel partition (T48S-kernel.uimg, T46S-kernel.uimg), with VERSION and
-# SHA256SUMS. That is the updater's testing channel; its stable channel is the
-# newest v* release (t48-update, docs/install.md). A run started by hand on any
-# other branch publishes nothing: its files are artifacts only.
+# SHA256SUMS, and the SDK from the same commit. That is the updater's testing
+# channel, and the apps repository's Testing feed builds against its SDK; the
+# stable channel is the newest v* release (t48-update, docs/install.md). A run
+# started by hand on any other branch publishes nothing: its files are artifacts
+# only.
 # The SIP-T46S (docs/models.md, issue 10) gets the same from its own kernel and
 # the same system image: t46s-stick.zip and t46s-live.tar.gz. Builds of main
 # also publish its stick as the rolling pre-release "t46s-latest"; a v* release
@@ -121,8 +123,10 @@ jobs:
       - name: Link and DHCP tests under the image's busybox ash
         run: SH="qemu-arm -L $RUNNER_TEMP/br/output/target $RUNNER_TEMP/br/output/target/bin/busybox ash" sh tools/test-link.sh
 
+      # about a minute once the root filesystem is built. Every build of main
+      # makes one, for the testing channel (system-latest, below)
       - name: SDK
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
         run: |
           buildroot/build.sh "$RUNNER_TEMP/br" sdk
           sdk/assemble.sh "$RUNNER_TEMP"/br/output/images/*_sdk-buildroot.tar.gz "$RUNNER_TEMP/t48s-sdk.tar.gz"
@@ -260,6 +264,9 @@ jobs:
 
       # The updater's testing channel. No SSH keys in any file (docs/access.md).
       # Each phone takes the kernel named for its model; the system image is shared.
+      # The SDK from the same commit goes beside them, outside SHA256SUMS, which is
+      # the phone's: the apps repository's Testing feed builds against it, so its
+      # apps can use what testing phones have before sdk-latest catches up.
       - name: System image and kernel as the rolling pre-release system-latest
         if: github.ref == 'refs/heads/main'
         env:
@@ -269,7 +276,7 @@ jobs:
           cp out/VERSION out/system.img out/T48S-kernel.uimg out/T46S-kernel.uimg latest/
           (cd latest && sha256sum VERSION system.img T48S-kernel.uimg T46S-kernel.uimg > SHA256SUMS)
           git push -f origin "$GITHUB_SHA:refs/tags/system-latest"
-          notes="The newest build of the system image and the kernel, for testing: $T48_VERSION, built from $GITHUB_REF_NAME at $GITHUB_SHA. An installed phone follows it with: t48-update channel testing (docs/install.md). No SSH keys inside. Source for Linux, busybox and the other third-party parts: NOTICE.md in the repository."
+          notes="The newest build of the system image and the kernel, for testing: $T48_VERSION, built from $GITHUB_REF_NAME at $GITHUB_SHA. An installed phone follows it with: t48-update channel testing (docs/install.md). t48s-sdk.tar.gz is the app SDK from the same commit, for apps that need what this build has (sdk/README.md). No SSH keys inside. Source for Linux, busybox, the compiler and the other third-party parts: NOTICE.md in the repository."
           if gh release view system-latest >/dev/null 2>&1; then
             gh release edit system-latest --prerelease --latest=false --title "System (latest build, testing)" --notes "$notes"
           else
@@ -279,6 +286,10 @@ jobs:
           # finds files that do not match them yet and refuses
           gh release upload system-latest latest/VERSION latest/system.img latest/T48S-kernel.uimg latest/T46S-kernel.uimg --clobber
           gh release upload system-latest latest/SHA256SUMS --clobber
+          # then the SDK, its checksum last for the same reason
+          (cd out && sha256sum t48s-sdk.tar.gz > "$RUNNER_TEMP/t48s-sdk.tar.gz.sha256")
+          gh release upload system-latest out/t48s-sdk.tar.gz --clobber
+          gh release upload system-latest "$RUNNER_TEMP/t48s-sdk.tar.gz.sha256" --clobber
 
       # The T46S owner's stick from the newest build of main (docs/models.md), until
       # a v* release carries it
