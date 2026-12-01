@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # More than one feed on the small screen (issue 81, tests/24-feeds.script): an app's
-# feed in quiet type after its name, the Feeds page, and a feed added there.
+# feed in quiet type after its name, the Feeds page, and a feed added there and named.
 run mkdir -p simdata && ln -sfn $PWD/feeds/6 simdata/radio-club && ln -sfn $PWD/feeds/7 simdata/extras
 run ./t48-config --config simdata/config set feed url1 file://$PWD/simdata/radio-club/index.json
 wait 2500
@@ -36,11 +36,25 @@ key ok
 expectstate feeds 3
 expectstate settings.row Add_feed
 shot shots/t46s-apps-feeds.png
+# named, as the Testing feed would be: the name is shown wherever its host was
+key up
+expectstate settings.row extras
+key soft1
+expectstate settings.page feed
+expectstate settings.row Name
+key soft1
+expectstate kbd open
+type Testing
+key ok
+expectstate settings.value Testing
+shot shots/t46s-apps-feed-name.png
+key soft4
+expectstate settings.row Testing
 key soft4
 expectstate settings.page store
 waitstate store loaded 5000
-expectstate storealso.demo extras
-expectstate storesrc.lark extras
+expectstate storealso.demo Testing
+expectstate storesrc.lark Testing
 key soft4
 expect launcher
 quit

@@ -2,6 +2,7 @@
 /* t48-shell: find installed apps and read their manifest.json files, and count
  * the ones the feeds have newer (issue 80). Categories: issue 30, docs/app-protocol.md.
  * The list of feeds and the feed each installed app came from: issue 81, docs/apps.md. */
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -218,14 +219,34 @@ int feeds_url_ok(const char *url)
     return 1;
 }
 
+/* A name the owner gave a feed: one word, so that lists and t48-app --from still split
+ * on spaces and commas, and never Official, whatever the case, nor anything starting
+ * with it, so that no added feed looks like the official one. */
+int feeds_name_ok(const char *name)
+{
+    size_t n = strlen(name);
+    if (n < 1 || n > T48_FEED_NAME || !strncasecmp(name, "official", 8)) return 0;
+    for (const char *p = name; *p; p++)
+        if (!isalnum((unsigned char)*p) && *p != '.' && *p != '-' && *p != '_') return 0;
+    return 1;
+}
+
+/* the key of a feed's name beside the key of its URL: name for url, name3 for url3 */
+static void name_key(const char *urlkey, char *out, size_t n)
+{
+    snprintf(out, n, "name%s", urlkey + 3);
+}
+
 /* The official feed, then the added ones in the order they were added: "url" (the one
  * feed URL of firmware before issue 81, which replaced the official feed; now just the
  * first added, and left where it is so that older firmware still finds it), then url1
- * to url7. Empty, repeated and unusable entries are passed over. */
+ * to url7. Empty, repeated and unusable entries are passed over. Each added feed has
+ * the name stored beside it (name, name1 to name7), when there is one that may be used. */
 int feeds_list(struct t48_feed out[T48_FEEDS])
 {
     int n = 0;
     snprintf(out[n].url, sizeof out[0].url, "%s", feeds_official());
+    out[n].name[0] = 0;
     out[n++].key[0] = 0;
     for (int k = 0; k < T48_FEEDS && n < T48_FEEDS; k++) {
         char key[8], url[256];
@@ -235,7 +256,11 @@ int feeds_list(struct t48_feed out[T48_FEEDS])
         int dup = 0;
         for (int i = 0; i < n; i++) dup |= !strcmp(out[i].url, url);
         if (dup) continue;
+        char nk[8], name[64];
+        name_key(key, nk, sizeof nk);
+        if (!cfg_get("feed", nk, name, sizeof name) || !feeds_name_ok(name)) name[0] = 0;
         snprintf(out[n].url, sizeof out[0].url, "%s", url);
+        snprintf(out[n].name, sizeof out[0].name, "%s", name);
         snprintf(out[n++].key, sizeof out[0].key, "%s", key);
     }
     return n;
@@ -259,13 +284,15 @@ static void feed_host(const char *url, char *out, size_t n)
     snprintf(out, n, "%.*s", (int)len, p);
 }
 
-/* A feed's name before it is made unique: Official, or the feed's host. Never anything
- * the feed says about itself. Two feeds on one host are told apart by the first part
- * of the path. */
+/* A feed's name before it is made unique: Official, the name its owner gave it, or the
+ * feed's host. Never anything the feed says about itself. Two feeds on one host are
+ * told apart by the first part of the path. */
 static void base_name(const struct t48_feed *all, int n, const char *url, char *out, size_t on)
 {
     char host[128], other[128];
     if (!strcmp(url, feeds_official())) { snprintf(out, on, "Official"); return; }
+    for (int i = 0; i < n; i++)
+        if (!strcmp(all[i].url, url) && all[i].name[0]) { snprintf(out, on, "%s", all[i].name); return; }
     feed_host(url, host, sizeof host);
     int shared = 0;
     for (int i = 0; i < n; i++) {
@@ -349,14 +376,17 @@ int app_follows(const char *state, const struct manifest *m, const struct t48_fe
     return k;
 }
 
-/* the added feeds as they are, then written back as url1, url2... in that order */
+/* the added feeds as they are, then written back as url1, url2... in that order, each
+ * with its name beside it (name1, name2...) */
 static int feeds_write(struct t48_feed *f, int n)
 {
     int bad = 0;
     for (int k = 1; k < T48_FEEDS; k++) {
-        char key[8];
+        char key[8], nk[8];
         snprintf(key, sizeof key, "url%d", k);
+        name_key(key, nk, sizeof nk);
         bad |= cfg_set("feed", key, k - 1 < n ? f[k - 1].url : NULL) < 0;
+        bad |= cfg_set("feed", nk, k - 1 < n && f[k - 1].name[0] ? f[k - 1].name : NULL) < 0;
     }
     return bad ? -1 : 0;
 }
@@ -380,7 +410,8 @@ int feeds_add(const char *url)
         if (!strcmp(all[i].url, url)) { errno = EEXIST; return -1; }
     if (n >= T48_FEEDS) { errno = ENOSPC; return -1; }
     int k = feeds_added(added);
-    snprintf(added[k++].url, sizeof added[0].url, "%s", url);
+    snprintf(added[k].url, sizeof added[0].url, "%s", url);
+    added[k++].name[0] = 0;
     return feeds_write(added, k);
 }
 
@@ -392,13 +423,32 @@ int feeds_remove(const char *url)
     for (int i = 1; i < n; i++)
         if (!strcmp(all[i].url, url)) {
             found = 1;
-            if (!strcmp(all[i].key, "url")) return cfg_set("feed", "url", NULL);
+            if (!strcmp(all[i].key, "url")) return cfg_set("feed", "name", NULL) < 0 || cfg_set("feed", "url", NULL) < 0 ? -1 : 0;
         }
     if (!found) { errno = ENOENT; return -1; }
     int k = feeds_added(added), m = 0;
     for (int i = 0; i < k; i++)
         if (strcmp(added[i].url, url)) added[m++] = added[i];
     return feeds_write(added, m);
+}
+
+/* name an added feed, or with "" take its name away so that it is called by its host
+ * again: 0, or -1 and errno ENOENT (not an added feed), EINVAL (not a name feeds_name_ok
+ * takes) or EEXIST (another feed is called that, ignoring case) */
+int feeds_rename(const char *url, const char *name)
+{
+    struct t48_feed all[T48_FEEDS];
+    char names[T48_FEEDS][64], nk[8];
+    int n = feeds_list(all), at = -1;
+    for (int i = 1; i < n; i++)
+        if (!strcmp(all[i].url, url)) at = i;
+    if (at < 0) { errno = ENOENT; return -1; }
+    if (name[0] && !feeds_name_ok(name)) { errno = EINVAL; return -1; }
+    feeds_names(all, n, names);
+    for (int i = 0; i < n; i++)
+        if (i != at && name[0] && !strcasecmp(names[i], name)) { errno = EEXIST; return -1; }
+    name_key(all[at].key, nk, sizeof nk);
+    return cfg_set("feed", nk, name[0] ? name : NULL) < 0 ? -1 : 0;
 }
 
 /* The feed an installed app came from, as t48-app wrote it down when it installed it

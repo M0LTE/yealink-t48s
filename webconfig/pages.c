@@ -1491,6 +1491,10 @@ static void page_apps(struct req *r)
         feeds_name(fl, nf, fl[i].url, name, sizeof name);
         H("<tr><td>%s<br><span class='dim mono small'>%s</span></td><td class='acts'>", name, fl[i].url);
         if (i) {
+            /* the owner's name for it (manifest.c checks it): one word, so no quote can get in */
+            form_begin(r, "/apps/feeds/name", "class='inline'");
+            H("<input type='hidden' name='url' value='%s'><input name='name' value='%s' maxlength='%d' pattern='[A-Za-z0-9._\\-]*' placeholder='Name' aria-label='Name of %s'>"
+              "<button type='submit' class='small'>Rename</button></form> ", fl[i].url, fl[i].name, T48_FEED_NAME, name);
             form_begin(r, "/apps/feeds/remove", "class='inline'");
             H("<input type='hidden' name='url' value='%s'><button type='submit' class='small bad' data-ask='Remove %s? Its apps stay, without updates.'>Remove</button></form>",
               fl[i].url, name);
@@ -1502,7 +1506,9 @@ static void page_apps(struct req *r)
         form_begin(r, "/apps/feeds/add", "class='sub'");
         H("<label class='field wide'><span>Add feed</span><input name='url' type='url' maxlength='200' placeholder='https://example.org/apps/index.json' required>"
           "<small>Apps from other feeds are not checked by this project.</small></label>"
-          "<div class='actions'><button class='primary' type='submit'>Add feed</button></div></form>");
+          "<label class='field'><span>Name</span><input name='name' maxlength='%d' pattern='[A-Za-z0-9._\\-]*'>"
+          "<small>Optional. Letters, digits, . - and _. Without one, the feed is called by its host.</small></label>", T48_FEED_NAME);
+        H("<div class='actions'><button class='primary' type='submit'>Add feed</button></div></form>");
     } else H("<p class='dim'>%d feeds, the most there can be.</p>", T48_FEEDS);
     H("</div>");
     page_end(r);
@@ -1582,19 +1588,52 @@ static void post_app_settings(struct req *r)
     redirect(r, "/apps");
 }
 
+/* why a feed's name was refused (shell/manifest.c checks it, for the phone too) */
+static const char *rename_why(int e)
+{
+    return e == EEXIST ? "another feed has that name" : e == EINVAL ? "the name must be letters, digits, . - and _, up to 24, and not Official" : strerror(e);
+}
+
 /* a feed added at the end of the list, or one taken out (shell/manifest.c does both, for the phone too) */
 static void post_feed_add(struct req *r)
 {
-    char u[256];
+    char u[256], name[64];
+    int long_name = !line(r, "name", name, sizeof name);
+    if (long_name || (name[0] && !feeds_name_ok(name))) {   /* checked first, so nothing is added half way */
+        flash(r, 1, "Not added: %s.", rename_why(EINVAL));
+        redirect(r, "/apps");
+        return;
+    }
     if (!line(r, "url", u, sizeof u) || feeds_add(u) < 0) {
         int e = errno;
         if (e == EEXIST) flash(r, 1, "Not added: already in the list.");
         else if (e == ENOSPC) flash(r, 1, "Not added: %d feeds, the most there can be.", T48_FEEDS);
         else if (e == EINVAL || !u[0]) flash(r, 1, "Not added: the feed URL must start with https://");
         else flash(r, 1, "Not added: %s.", strerror(e));
+    } else if (name[0] && feeds_rename(u, name) < 0) {
+        int e = errno;
+        logmsg("feed added");
+        flash(r, 1, "Feed added, but not named: %s.", rename_why(e));
     } else {
         logmsg("feed added");
         flash(r, 0, "Feed added.");
+    }
+    redirect(r, "/apps");
+}
+
+/* a feed named, or its name taken away (empty), by its URL */
+static void post_feed_name(struct req *r)
+{
+    char u[256], name[64];
+    if (!line(r, "url", u, sizeof u)) u[0] = 0;
+    if (!line(r, "name", name, sizeof name)) { flash(r, 1, "Not renamed: %s.", rename_why(EINVAL)); redirect(r, "/apps"); return; }
+    if (feeds_rename(u, name) < 0) {
+        int e = errno;
+        if (e == ENOENT) flash(r, 1, "Not renamed: not an added feed.");
+        else flash(r, 1, "Not renamed: %s.", rename_why(e));
+    } else {
+        logmsg("feed renamed");
+        flash(r, 0, "%s", name[0] ? "Feed renamed." : "Feed name taken away.");
     }
     redirect(r, "/apps");
 }
@@ -2329,6 +2368,7 @@ const struct route routes[] = {
     {"POST", "/apps/settings", post_app_settings},
     {"POST", "/apps/feeds/add", post_feed_add},
     {"POST", "/apps/feeds/remove", post_feed_remove},
+    {"POST", "/apps/feeds/name", post_feed_name},
     {"GET", "/access", page_access},
     {"POST", "/access/ssh", post_access_ssh},
     {"POST", "/access/key-add", post_key_add},

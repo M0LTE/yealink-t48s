@@ -447,7 +447,8 @@ int manifest_category(const char *name);   /* its place in that list; 0 (General
 #define T48_FEEDS 8
 #define T48_FEED_APPS 256                          /* apps from all the feeds together */
 #define T48_LIST_MAX (T48_FEED_APPS + MAX_APPS)    /* the most t48-app list gives: the Apps screen and page take all */
-struct t48_feed { char url[256]; char key[8]; };
+#define T48_FEED_NAME 24   /* the most a feed's name may be */
+struct t48_feed { char url[256]; char key[8]; char name[T48_FEED_NAME + 1]; };   /* name: the owner's, or empty */
 const char *feeds_official(void);
 int feeds_url_ok(const char *url);                   /* https:// (file:// for the tests), one word, 200 at most */
 int feeds_list(struct t48_feed out[T48_FEEDS]);      /* how many */
@@ -455,6 +456,8 @@ void feeds_names(const struct t48_feed *all, int n, char names[][64]);   /* each
 void feeds_name(const struct t48_feed *all, int n, const char *url, char *out, size_t on);   /* Official, or the host */
 int feeds_add(const char *url);                      /* 0, or -1 with errno EINVAL, EEXIST or ENOSPC */
 int feeds_remove(const char *url);                   /* 0, or -1 with errno ENOENT */
+int feeds_name_ok(const char *name);                 /* letters, digits, . - _, 24 at most, and not Official */
+int feeds_rename(const char *url, const char *name); /* "" for none; 0, or -1 with errno ENOENT, EINVAL or EEXIST */
 /* the feed each installed app came from: a file in the state folder, "id url" a line */
 #define T48_SOURCES "app-sources"
 int app_source(const char *state, const char *id, char *url, size_t n);   /* 1 and "official", "file" or a URL; or 0 */

@@ -59,6 +59,9 @@ expectstate settings.row radio-club
 shot shots/apps-feeds.png
 key ok
 expectstate settings.page feed
+expectstate settings.row Name
+expectstate settings.value -
+key down
 expectstate settings.row Remove
 key x
 key x
@@ -197,9 +200,62 @@ expectstate installed.lark 1.1.0
 run ! ./t48-app --apps simdata/installed:apps --config simdata/config --data simdata/appdata --state simdata/state update lark 2>simdata/err
 run grep -q "its feed was removed" simdata/err
 
+# ---- a name for a feed, as the Testing feed would want: checked, shown wherever its host
+# was, and kept with its feed when one above it is removed ----
+key up
+key up
+key up
+key up
+key down
+key down
+expectstate settings.row bad
+key ok
+expectstate settings.page feed
+expectstate settings.row Name
+key ok
+expectstate kbd open
+type Official
+key ok
+expectstate overlay message
+expectstate overlay.title Not_a_name
+key ok
+key ok
+type radio-club
+key ok
+expectstate overlay.title Not_renamed
+key ok
+key ok
+type Broken
+key ok
+expectstate overlay none
+expectstate settings.row Name
+expectstate settings.value Broken
+run grep -q "^name2=Broken$" simdata/config/feed
+shot shots/apps-feed-name.png
+key x
+expectstate settings.page feeds
+expectstate settings.row Broken
+run ./t48-app --apps simdata/installed:apps --config simdata/config --state simdata/state list >/dev/null 2>simdata/err
+run grep -q "^t48-app: Broken: not an app feed$" simdata/err
+# the club's feed, above it, removed: the name moves up with its feed
+key up
+expectstate settings.row radio-club
+key ok
+key down
+expectstate settings.row Remove
+key ok
+key ok
+expectstate settings.page feeds
+expectstate feeds 3
+run grep -q "^url1=file://.*/feeds/bad/index.json$" simdata/config/feed && grep -q "^name1=Broken$" simdata/config/feed && ! grep -q "^name2=" simdata/config/feed
+key up
+key up
+key down
+expectstate settings.row Broken
+
 # ---- eight at most ----
 # set elsewhere (as the web setup page would): the page on the screen follows
-run for n in 4 5 6 7; do ./t48-config --config simdata/config set feed url$n file:///f$n/index.json || exit 1; done
+run for n in 3 4 5 6 7; do ./t48-config --config simdata/config set feed url$n file:///f$n/index.json || exit 1; done
 waitstate feeds 8 3000
 wait 1500
 expectstate settings.page feeds
