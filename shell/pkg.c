@@ -48,6 +48,7 @@
 #define CA_BUNDLE "/etc/ssl/certs/ca-certificates.crt"
 
 static int machine;              /* --machine: lines for the shell instead of words for a person */
+static const char *from_feed;    /* --from NAME: install from that feed, not the first that has it */
 static char apps_dir[300];       /* where apps are installed: the first folder of --apps */
 static char errtxt[300];
 
@@ -642,6 +643,11 @@ static const struct feed_app *offer_for(const char *id, int *why)
 {
     const struct manifest *m = installed_find(id);
     *why = 0;
+    if (!m && from_feed) {   /* --from: that feed's offer, or none */
+        for (int i = 0; i < nfeed; i++)
+            if (!strcmp(feed[i].id, id) && !strcmp(feed_name[feed[i].src], from_feed)) return &feed[i];
+        return NULL;
+    }
     if (!m) return feed_find(id);
     int follows[T48_FEEDS], nf = app_follows(opt.state, m, feeds, nfeeds, follows);
     for (int k = 0; k < nf; k++) {
@@ -762,6 +768,13 @@ static int cmd_install(const char *what, int only_if_newer)
         if (load_feeds() < 0) return -1;
         const struct feed_app *fa = offer_for(what, &gone);
         const struct manifest *have = installed_find(what);
+        if (from_feed) {   /* a choice for an app not installed; one installed follows its own feed */
+            int known = 0;
+            for (int k = 0; k < nfeeds; k++) known |= !strcmp(feed_name[k], from_feed);
+            if (!known) { fail("no feed called %s", from_feed); return -1; }
+            if (have) { fail("%s is installed: remove it first", what); return -1; }
+            if (!fa) { fail("%s is not in %s", what, from_feed); return -1; }
+        }
         if (!fa) {
             int follows[T48_FEEDS], nf = have ? app_follows(opt.state, have, feeds, nfeeds, follows) : 0;
             if (gone == 2) fail("%s: its feed was removed", what);
@@ -949,6 +962,7 @@ static int usage(void)
         "t48-app [options] update [ID]          one app, or every app its feed has a newer version of\n"
         "t48-app [options] remove ID            the app, what it kept and its settings\n"
         "t48-app [options] check                how many installed apps their feeds have newer\n"
+        "  --from NAME    install: from that feed (its name in list), not the first that has it\n"
         "  --feed URL     a feed's index.json, instead of the official feed and those added\n"
         "                 in %s/feed (url, url1 to url7); again for more, up to %d.\n"
         "                 The official feed: %s\n"
@@ -967,6 +981,7 @@ int pkg_main(int argc, char **argv)
     nfeeds = 0;
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "--machine")) { machine = 1; continue; }
+        if (!strcmp(argv[i], "--from") && i + 1 < argc) { from_feed = argv[++i]; continue; }
         if (!strcmp(argv[i], "--feed") && i + 1 < argc) {
             if (nfeeds < T48_FEEDS) snprintf(feeds[nfeeds++].url, sizeof feeds[0].url, "%s", argv[i + 1]);
             i++;

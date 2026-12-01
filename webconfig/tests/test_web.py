@@ -1247,6 +1247,16 @@ class Paired(unittest.TestCase):
         self.assertIn("In the feed 1.0.0", demo)
         self.assertIn("<span class='src'>Source: radio-club</span>. Also in extras", demo)
         self.assertIn("Source: extras", page[page.index("<h2>Lark</h2>"):])
+        # the other feed that has it, offered too, as a testing feed would be; not for an app in one feed
+        card = lambda name: page[page.index("<h2>%s</h2>" % name):page.find("<div class='card", page.index("<h2>%s</h2>" % name))]
+        self.assertIn("name='from' value='extras'><button type='submit'>Install from extras</button>", card("Demo"))
+        self.assertNotIn("Install from", card("Lark"))
+        self.assertIn("installed", self.ok("/apps/install", {"id": "kite", "from": "extras"}, "/apps"))
+        self.assertIn("kite " + extras + "\n", read(os.path.join(p.state, "app-sources")))
+        self.assertIn('"version": "1.2.0"', read(os.path.join(p.installed, "kite", "manifest.json")))
+        self.ok("/apps/remove", {"id": "kite"}, "/apps")    # the club's kite, with its HTML description, is checked below
+        self.assertIn("no feed called nowhere", self.bad("/apps/install", {"id": "lark", "from": "nowhere"}, "/apps"))
+        self.assertIn("no feed called a b", self.bad("/apps/install", {"id": "lark", "from": "a b"}, "/apps"))
         # installed from the feed that listed it; updates come from that feed only
         self.ok("/apps/install", {"id": "demo"}, "/apps")
         self.ok("/apps/install", {"id": "lark"}, "/apps")

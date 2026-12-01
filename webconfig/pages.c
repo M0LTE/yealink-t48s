@@ -1336,9 +1336,10 @@ static void post_history_clear(struct req *r)
 
 /* ---------- apps: t48-app does the work (shell/pkg.c, docs/apps.md) ---------- */
 
-static int app_command(const char *verb, const char *id, char *out, size_t n, int wait_ms)
+/* from: install from that feed (by name), not the first that has it; NULL for the usual */
+static int app_command_from(const char *verb, const char *id, const char *from, char *out, size_t n, int wait_ms)
 {
-    char *argv[16];
+    char *argv[18];
     int k = 0;
     argv[k++] = (char *)wopt.appcmd;
     argv[k++] = "--apps"; argv[k++] = (char *)opt.apps;
@@ -1346,10 +1347,16 @@ static int app_command(const char *verb, const char *id, char *out, size_t n, in
     argv[k++] = "--data"; argv[k++] = (char *)opt.data;
     argv[k++] = "--state"; argv[k++] = (char *)opt.state;   /* where what the feed offers is kept (issue #80) */
     argv[k++] = "--machine";
+    if (from) { argv[k++] = "--from"; argv[k++] = (char *)from; }
     argv[k++] = (char *)verb;
     if (id) argv[k++] = (char *)id;
     argv[k] = NULL;
     return run_program(argv, wait_ms, out, n, 0);
+}
+
+static int app_command(const char *verb, const char *id, char *out, size_t n, int wait_ms)
+{
+    return app_command_from(verb, id, NULL, out, n, wait_ms);
 }
 
 static const struct manifest *installed(const char *id)
@@ -1448,6 +1455,15 @@ static void page_apps(struct req *r)
                 form_begin(r, !strcmp(st, "update") ? "/apps/update" : "/apps/install", "class='inline'");
                 H("<input type='hidden' name='id' value='%s'><button class='primary' type='submit'>%r</button></form>", id, !strcmp(st, "update") ? "Update" : "Install");
             }
+            /* in more than one feed: Install takes the first; these the others, as on the phone */
+            if (!strcmp(st, "available") && f[12] && strcmp(f[12], "-")) {
+                char also[200], *save = NULL;
+                snprintf(also, sizeof also, "%s", f[12]);
+                for (char *a = strtok_r(also, ",", &save); a; a = strtok_r(NULL, ",", &save)) {
+                    form_begin(r, "/apps/install", "class='inline'");
+                    H("<input type='hidden' name='id' value='%s'><input type='hidden' name='from' value='%s'><button type='submit'>Install from %s</button></form>", id, a, a);
+                }
+            }
             if (!strcmp(st, "installed") || !strcmp(st, "update")) {
                 form_begin(r, "/apps/remove", "class='inline'");
                 H("<input type='hidden' name='id' value='%s'><button type='submit' class='bad' data-ask='Remove %s? Deletes its data and settings.'>Remove</button></form>", id, f[2]);
@@ -1498,7 +1514,10 @@ static void post_app_change(struct req *r)
     char id[64], why[200] = "";
     const char *verb = !strcmp(r->path, "/apps/install") ? "install" : !strcmp(r->path, "/apps/update") ? "update" : "remove";
     if (!line(r, "id", id, sizeof id) || !manifest_id_ok(id)) { redirect(r, "/apps"); return; }
-    int st = app_command(verb, id, out, sizeof out, 180000);
+    /* Install from a feed other than the first that has it, by name; t48-app refuses a name it does not know */
+    char from[64] = "";
+    if (strcmp(verb, "install") || !line(r, "from", from, sizeof from)) from[0] = 0;
+    int st = app_command_from(verb, id, from[0] ? from : NULL, out, sizeof out, 180000);
     for (char *p = out; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL)
         if (!strncmp(p, "error ", 6)) snprintf(why, sizeof why, "%.*s", (int)strcspn(p + 6, "\n"), p + 6);
     logmsg("app %s %s: %s", verb, id, st == 0 ? "done" : "failed");
