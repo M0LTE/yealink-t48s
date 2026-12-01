@@ -446,6 +446,7 @@ struct store_app {
     int category;   /* place in manifest_categories: the group it is listed under (issue 30) */
     char source[64];   /* the feed it comes from, by name: Official, a host, or "" (issue 81) */
     char also[200];    /* the other feeds that have it, commas between, or "" */
+    char module_of[64];   /* level 9: the app it is a module of, or "" for an app */
 };
 static struct store_app store[T48_LIST_MAX];
 static int nstore;
@@ -580,8 +581,8 @@ static void job_line(char *line)
         if (nstore >= T48_LIST_MAX) return;
         struct store_app *a = &store[nstore];
         /* the fields t48-app list --machine gives (pkg.c); any after these are for a newer shell */
-        char *f[12] = {0}, *p = line + 4;
-        for (int i = 0; i < 12 && p; i++) {
+        char *f[13] = {0}, *p = line + 4;
+        for (int i = 0; i < 13 && p; i++) {
             f[i] = p;
             p = strchr(p, '\t');
             if (p) *p++ = 0;
@@ -600,6 +601,7 @@ static void job_line(char *line)
         a->category = manifest_category(f[9] ? f[9] : "");
         snprintf(a->source, sizeof a->source, "%s", f[10] && strcmp(f[10], "-") ? f[10] : "");
         snprintf(a->also, sizeof a->also, "%s", f[11] && strcmp(f[11], "-") ? f[11] : "");
+        snprintf(a->module_of, sizeof a->module_of, "%s", f[12] && strcmp(f[12], "-") && manifest_id_ok(f[12]) ? f[12] : "");
         nstore++;
     } else if (!strncmp(line, "feederror ", 10)) {
         if (nfeed_errors < T48_FEEDS) snprintf(feed_errors[nfeed_errors++], sizeof feed_errors[0], "%s", line + 10);
@@ -716,8 +718,8 @@ static void change_app(enum action act, const char *id, const char *from)
     const struct store_app *a = store_find(id);
     const char *cmd = act == A_REMOVE ? "remove" : act == A_UPDATE ? "update" : "install";
     if (job.pid > 0) { message("Busy", "Another install is running"); return; }
-    /* an app cannot be changed under its own feet */
-    if (!strcmp(app_id(), id)) app_quit();
+    /* an app cannot be changed under its own feet, nor a module under the app that runs it */
+    if (!strcmp(app_id(), id) || (a && a->module_of[0] && !strcmp(app_id(), a->module_of))) app_quit();
     snprintf(job.verb, sizeof job.verb, "%s", act == A_REMOVE ? "removed" : act == A_UPDATE ? "updated" : "installed");
     snprintf(job.name, sizeof job.name, "%s", a ? a->name : id);
     snprintf(job_from, sizeof job_from, "%s", from ? from : "");
@@ -1369,7 +1371,39 @@ static void build_appconf(const char *id)
 }
 
 /* the group an app is listed under on the Apps page: its category (issue 30) */
-static int store_group(const struct store_app *a) { return a->category; }
+/* a module (level 9) is listed under its app, when the list has that app */
+static const struct store_app *store_parent(const struct store_app *a)
+{
+    return a->module_of[0] ? store_find(a->module_of) : NULL;
+}
+
+static int store_group(const struct store_app *a)
+{
+    const struct store_app *p = store_parent(a);
+    return p ? p->category : a->category;
+}
+
+/* one app's row in the list; a module's says whose it is */
+static int store_row(const struct store_app *a)
+{
+    char v[100], size[24];
+    int update = 0;
+    kb(size, sizeof size, a->disk_bytes ? a->disk_bytes : a->pkg_bytes);
+    if (!strcmp(a->state, "update")) { snprintf(v, sizeof v, "Update %s", a->offered); update = 1; }
+    else if (!strcmp(a->state, "installed")) snprintf(v, sizeof v, "Installed %s", a->have);
+    else if (!strcmp(a->state, "builtin")) snprintf(v, sizeof v, "Built in %s", a->have);
+    else if (!strcmp(a->state, "unsupported")) snprintf(v, sizeof v, "Needs newer firmware");
+    else snprintf(v, sizeof v, "%s, %s", a->offered, size);
+    struct row *r = add_menu(a->name, P_STOREAPP, v);
+    snprintf(r->arg, sizeof r->arg, "%s", a->id);
+    /* where it comes from, quietly; the official feed is the usual case and goes unsaid */
+    const char *src = a->source[0] && strcmp(a->source, "Official") ? a->source : "";
+    if (a->module_of[0]) {
+        const struct store_app *p = store_parent(a);
+        snprintf(r->sub, sizeof r->sub, "Module of %s%s%s", p ? p->name : a->module_of, src[0] ? ", " : "", src);
+    } else if (src[0]) snprintf(r->sub, sizeof r->sub, "%s", src);
+    return update;
+}
 
 static void build_store(void)
 {
@@ -1395,18 +1429,11 @@ static void build_store(void)
             if (groups > 1) add(R_HEAD, manifest_categories[g]);
             for (int i = 0; i < nstore; i++) {
                 const struct store_app *a = &store[i];
-                char v[100], size[24];
-                if (store_group(a) != g) continue;
-                kb(size, sizeof size, a->disk_bytes ? a->disk_bytes : a->pkg_bytes);
-                if (!strcmp(a->state, "update")) { snprintf(v, sizeof v, "Update %s", a->offered); updates++; }
-                else if (!strcmp(a->state, "installed")) snprintf(v, sizeof v, "Installed %s", a->have);
-                else if (!strcmp(a->state, "builtin")) snprintf(v, sizeof v, "Built in %s", a->have);
-                else if (!strcmp(a->state, "unsupported")) snprintf(v, sizeof v, "Needs newer firmware");
-                else snprintf(v, sizeof v, "%s, %s", a->offered, size);
-                struct row *r = add_menu(a->name, P_STOREAPP, v);
-                snprintf(r->arg, sizeof r->arg, "%s", a->id);
-                /* where it comes from, quietly; the official feed is the usual case and goes unsaid */
-                if (a->source[0] && strcmp(a->source, "Official")) snprintf(r->sub, sizeof r->sub, "%s", a->source);
+                /* a module whose app is listed comes straight after that app */
+                if (store_group(a) != g || store_parent(a)) continue;
+                updates += store_row(a);
+                for (int k = 0; !a->module_of[0] && k < nstore; k++)
+                    if (!strcmp(store[k].module_of, a->id)) updates += store_row(&store[k]);
             }
         }
         if (updates > 1) add_action("Update all", A_UPDATE_ALL, "");
@@ -1468,7 +1495,14 @@ static void build_storeapp(const char *id)
     snprintf(title, sizeof title, "%s", a ? a->name : m ? m->name : id);
     if (!a) { snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, store_state == ST_LOADING ? "Loading" : "Not in the feed"); return; }
     int inst = strcmp(a->have, "-") != 0, update = !strcmp(a->state, "update");
-    if (!strcmp(a->state, "available")) {
+    /* a module (level 9) is installed only beside its app, and never opened: its app runs it */
+    const struct store_app *pa = store_parent(a);
+    const char *parent = pa ? pa->name : a->module_of;
+    int orphan = a->module_of[0] && !installed(a->module_of);
+    if (!strcmp(a->state, "available") && orphan) {
+        struct row *r = add(R_NOTE, "");
+        snprintf(r->value, sizeof r->value, "A module of %s: install %s first", parent, parent);
+    } else if (!strcmp(a->state, "available")) {
         add_action("Install", A_INSTALL, id);
         /* in more than one feed: Install takes the first; these the others, as for a testing feed */
         char also[200], *save = NULL;
@@ -1480,7 +1514,7 @@ static void build_storeapp(const char *id)
         }
     }
     if (update) add_action("Update", A_UPDATE, id);
-    if (inst) add_action("Open", A_OPEN, id);
+    if (inst && !a->module_of[0]) add_action("Open", A_OPEN, id);
     if (inst && m && m->nsettings) snprintf(add_menu("Settings", P_APPCONF, "")->arg, sizeof rows[0].arg, "%s", id);
     if (a->description[0]) snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "%s", a->description);
     if (!strcmp(a->state, "unsupported")) {
@@ -1488,11 +1522,20 @@ static void build_storeapp(const char *id)
         snprintf(r->value, sizeof r->value, "Needs an app API above %d: update the firmware", T48_API_LEVEL);
         r->flags = F_DANGER;
     }
+    /* an app's modules, each with its own page, before the details */
+    int heading = 0;
+    for (int i = 0; !a->module_of[0] && i < nstore; i++) {
+        if (strcmp(store[i].module_of, id)) continue;
+        if (!heading++) add(R_HEAD, "Modules");
+        store_row(&store[i]);
+    }
+    if (heading) add(R_HEAD, "Details");
     if (inst) add_info("Installed", a->have);
     if (strcmp(a->offered, "-")) add_info(inst ? "In the feed" : "Version", a->offered);
     if (a->disk_bytes) { kb(v, sizeof v, a->disk_bytes); add_info("Size", v); }
     if (a->pkg_bytes) { kb(v, sizeof v, a->pkg_bytes); add_info("Download", v); }
-    if (!a->perms[0]) snprintf(v, sizeof v, "None");
+    if (a->module_of[0]) snprintf(v, sizeof v, "Those of %s, which runs it", parent);
+    else if (!a->perms[0]) snprintf(v, sizeof v, "None");
     else {
         v[0] = 0;
         char perms[96], *save = NULL;
@@ -1512,6 +1555,10 @@ static void build_storeapp(const char *id)
         snprintf(also, sizeof also, "%s", a->also);
         for (char *p = also; (p = strchr(p, ',')); p++) { memmove(p + 1, p, strlen(p) + 1); p[1] = ' '; p++; }
         snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "Also in %s", also);
+    }
+    if (a->module_of[0]) {
+        struct row *r = add_menu("Module of", P_STOREAPP, parent);
+        snprintf(r->arg, sizeof r->arg, "%s", a->module_of);
     }
     if (strcmp(a->state, "builtin") && inst) add_action("Remove", A_REMOVE, id)->flags = F_DANGER;
 }
@@ -1793,7 +1840,10 @@ static void do_action(const struct row *r)
         ov.act = A_REMOVE;
         snprintf(ov.arg, sizeof ov.arg, "%s", r->arg);
         snprintf(ov.title, sizeof ov.title, "Remove %s?", a ? a->name : r->arg);
-        snprintf(ov.text, sizeof ov.text, "Deletes its data and settings");
+        const struct manifest *mods[MAX_MODULES];
+        if (a && a->module_of[0]) snprintf(ov.text, sizeof ov.text, "%s can no longer use it", store_parent(a) ? store_parent(a)->name : a->module_of);
+        else if (manifest_modules_of(r->arg, mods, MAX_MODULES)) snprintf(ov.text, sizeof ov.text, "Deletes its data, settings and modules");
+        else snprintf(ov.text, sizeof ov.text, "Deletes its data and settings");
         break;
     }
     case A_OPEN: shell_settings_open_app(r->arg); return;
@@ -2711,6 +2761,10 @@ const char *settings_state(const char *key)
         const struct store_app *a = store_find(key + 9);
         return a && a->source[0] ? a->source : "-";
     }
+    if (!strncmp(key, "storemod.", 9)) {
+        const struct store_app *a = store_find(key + 9);
+        return a && a->module_of[0] ? a->module_of : "-";
+    }
     if (!strncmp(key, "storealso.", 10)) {
         const struct store_app *a = store_find(key + 10);
         return a && a->also[0] ? a->also : "-";
@@ -2722,7 +2776,7 @@ const char *settings_state(const char *key)
         return a ? a->state : "none";
     }
     if (!strncmp(key, "installed.", 10)) {
-        const struct manifest *m = installed(key + 10);
+        const struct manifest *m = manifest_find(key + 10);   /* an app or a module */
         return m ? (m->version[0] ? m->version : "yes") : "no";
     }
     if (!strncmp(key, "cfg.", 4)) {

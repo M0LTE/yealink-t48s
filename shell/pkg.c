@@ -377,6 +377,7 @@ static int unpack(const char *pkg, const char *dest, char *id, size_t idn)
 struct feed_app {
     char id[64], name[64], version[24], url[400], sha[72], perms[96], description[160];
     char category[16];   /* "" when the feed gives none: General (issue 30) */
+    char module_of[64];  /* level 9: the app it is a module of, "" for an app */
     long size;
     int api;
     int src;             /* which feed: a place in feeds[] */
@@ -490,6 +491,8 @@ static int read_index(int k, const char *path)
         t48_json_str(t48_json_get(a, e, "sha256"), e, fa->sha, sizeof fa->sha);
         t48_json_str(t48_json_get(a, e, "description"), e, fa->description, sizeof fa->description);
         t48_json_str(t48_json_get(a, e, "category"), e, fa->category, sizeof fa->category);
+        if (t48_json_str(t48_json_get(a, e, "module_of"), e, fa->module_of, sizeof fa->module_of) && !manifest_id_ok(fa->module_of))
+            continue;   /* a module of something that cannot be an app: nothing to offer */
         if (t48_json_num(t48_json_get(a, e, "size"), e, &num)) fa->size = (long)num;
         if (t48_json_num(t48_json_get(a, e, "api"), e, &num)) fa->api = (int)num;
         for (const char *p = t48_json_first(t48_json_get(a, e, "permissions"), e); p; p = t48_json_next(p, e)) {
@@ -624,11 +627,26 @@ static const struct feed_app *feed_find(const char *id)
     return NULL;
 }
 
+/* an installed app or module (level 9) */
 static const struct manifest *installed_find(const char *id)
+{
+    return manifest_find(id);
+}
+
+/* an installed app, not a module: what a module needs before it is installed */
+static const struct manifest *app_find(const char *id)
 {
     for (int i = 0; i < napps; i++)
         if (!strcmp(apps[i].id, id)) return &apps[i];
     return NULL;
+}
+
+/* "Radio" for "radio": the name of the app a module belongs to, from what is installed or the feed */
+static const char *parent_name(const char *id)
+{
+    const struct manifest *m = app_find(id);
+    const struct feed_app *fa = m ? NULL : feed_find(id);
+    return m ? m->name : fa ? fa->name : id;
 }
 
 /* is this installed app in the folder we install to, rather than part of the system image? */
@@ -733,11 +751,16 @@ static int install_file(const char *pkg, const char *want_id, char *id, size_t i
     snprintf(from, sizeof from, "%s/%s", stage, id);
     if (manifest_read(from, &m, err, sizeof err) < 0) { manifest_free(&m); fail("%s", err); return -1; }
     int same = !strcmp(m.id, id);
-    char prog[500];
+    char prog[500], parent[64];
     snprintf(prog, sizeof prog, "%s/%s", from, m.exec);
     snprintf(version, vn, "%s", m.version[0] ? m.version : "-");
+    snprintf(parent, sizeof parent, "%s", m.module_of);
     manifest_free(&m);
     if (!same) { fail("folder name and manifest id differ"); return -1; }
+    /* a module (level 9) goes in only beside its app, which runs it; and an app may not take the id of a module */
+    if (parent[0] && !app_find(parent)) { fail("%s is a module of %s: install %s first", id, parent_name(parent), parent_name(parent)); return -1; }
+    const struct manifest *was = installed_find(id);
+    if (was && strcmp(was->module_of, parent)) { fail("%s is installed as %s", id, was->module_of[0] ? "a module" : "an app"); return -1; }
     if (access(prog, X_OK) < 0) { fail("no program in the package"); return -1; }
 
     chmod(stage, 0755);
@@ -792,6 +815,10 @@ static int cmd_install(const char *what, int only_if_newer)
             fail("%s needs app API %d, this phone has %d: update the firmware", fa->name, fa->api, T48_API_LEVEL);
             return -1;
         }
+        if (fa->module_of[0] && !app_find(fa->module_of)) {
+            fail("%s is a module of %s: install %s first", fa->name, parent_name(fa->module_of), parent_name(fa->module_of));
+            return -1;
+        }
         if (strlen(fa->sha) != 64) { fail("no SHA-256 for %s in the feed", fa->name); return -1; }
         if (fa->size <= 0 || fa->size > MAX_PACKAGE) { fail("bad size for %s in the feed", fa->name); return -1; }
         struct statvfs vfs;
@@ -827,11 +854,13 @@ static int cmd_update_all(void)
 {
     int failed = 0, n = 0, gone;
     if (load_feeds() < 0) return -1;
-    for (int i = 0; i < napps; i++) {
-        const struct feed_app *fa = offer_for(apps[i].id, &gone);
-        if (!fa || manifest_version_cmp(fa->version, apps[i].version) <= 0) continue;
+    /* the apps, then the modules (level 9) */
+    for (int i = 0; i < napps + nmodules; i++) {
+        const struct manifest *m = i < napps ? &apps[i] : &app_modules[i - napps];
+        const struct feed_app *fa = offer_for(m->id, &gone);
+        if (!fa || manifest_version_cmp(fa->version, m->version) <= 0) continue;
         char id[64];
-        snprintf(id, sizeof id, "%s", apps[i].id);
+        snprintf(id, sizeof id, "%s", m->id);
         n++;
         if (cmd_install(id, 1) < 0) { fprintf(stderr, "t48-app: %s: %s\n", id, errtxt); failed++; }
         manifests_scan(opt.apps);
@@ -843,12 +872,30 @@ static int cmd_update_all(void)
     return 0;
 }
 
+static int remove_one(const char *id);
+
+/* An app goes with its modules (level 9), which are no use without it: they first, so
+ * that a failure leaves the app, and the modules still there, as they were */
 static int cmd_remove(const char *id)
 {
-    char p[600];
     const struct manifest *m = installed_find(id);
     if (!manifest_id_ok(id) || !m) { fail("%s is not installed", id); return -1; }
     if (!ours(m)) { fail("%s is built in", m->name); return -1; }
+    if (!m->module_of[0]) {
+        const struct manifest *mods[MAX_MODULES];
+        char ids[MAX_MODULES][64];
+        int n = manifest_modules_of(id, mods, MAX_MODULES), k = 0;
+        for (int i = 0; i < n; i++)
+            if (ours(mods[i])) snprintf(ids[k++], sizeof ids[0], "%s", mods[i]->id);
+        for (int i = 0; i < k; i++)
+            if (remove_one(ids[i]) < 0) return -1;
+    }
+    return remove_one(id);
+}
+
+static int remove_one(const char *id)
+{
+    char p[600];
     snprintf(p, sizeof p, "%s/%s", apps_dir, id);
     rm_rf(p);
     if (access(p, F_OK) == 0) { fail("could not remove %s", id); return -1; }
@@ -886,7 +933,7 @@ static const char *flat(const char *s)
 
 static void list_line(const char *id, const char *name, const char *have, const char *offered, long pkg_bytes, long disk_bytes,
                       const char *state, const char *perms, const char *description, const char *category, const char *source,
-                      const char *also)
+                      const char *also, const char *module_of)
 {
     name = flat(name);
     have = flat(have);
@@ -894,13 +941,16 @@ static void list_line(const char *id, const char *name, const char *have, const 
     description = flat(description);
     if (machine) {
         /* new fields go on the end: readers take the ones they know and ignore the rest */
-        printf("app\t%s\t%s\t%s\t%s\t%ld\t%ld\t%s\t%s\t%s\t%s\t%s\t%s\n", id, name, have, offered, pkg_bytes, disk_bytes, state,
-               perms[0] ? perms : "-", description[0] ? description : "-", category, source, also);
+        printf("app\t%s\t%s\t%s\t%s\t%ld\t%ld\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", id, name, have, offered, pkg_bytes, disk_bytes, state,
+               perms[0] ? perms : "-", description[0] ? description : "-", category, source, also, module_of[0] ? module_of : "-");
     } else {
         char size[24] = "";
         long b = disk_bytes ? disk_bytes : pkg_bytes;
         if (b) snprintf(size, sizeof size, "%ld KB", (b + 1023) / 1024);
-        printf("%-14s %-10s %-10s %8s  %-11s %-16s %-8s %s\n", id, have, offered, size, state, source, category, name);
+        char shown[100];
+        if (module_of[0]) snprintf(shown, sizeof shown, "%s (module of %s)", name, module_of);
+        else snprintf(shown, sizeof shown, "%s", name);
+        printf("%-14s %-10s %-10s %8s  %-11s %-16s %-8s %s\n", id, have, offered, size, state, source, category, shown);
     }
 }
 
@@ -916,8 +966,9 @@ static int cmd_list(void)
         else fprintf(stderr, "t48-app: %s: %s\n", feed_name[k], feed_err[k]);
     }
     if (!machine) printf("%-14s %-10s %-10s %8s  %-11s %-16s %-8s %s\n", "ID", "INSTALLED", "IN FEED", "SIZE", "", "SOURCE", "CATEGORY", "NAME");
-    for (int i = 0; i < napps; i++) {
-        const struct manifest *m = &apps[i];
+    /* the installed apps, then their modules (level 9) */
+    for (int i = 0; i < napps + nmodules; i++) {
+        const struct manifest *m = i < napps ? &apps[i] : &app_modules[i - napps];
         const struct feed_app *fa = offer_for(m->id, &why);
         int src = source_of(m, fa, gone, sizeof gone);
         const char *state = !ours(m) ? "builtin" : "installed", *name = "-";
@@ -926,7 +977,7 @@ static int cmd_list(void)
         if (fa && manifest_version_cmp(fa->version, m->version) > 0) state = fa->api > T48_API_LEVEL ? "unsupported" : "update";
         list_line(m->id, m->name, m->version[0] ? m->version : "-", fa ? fa->version : "-", fa ? fa->size : 0, dir_size(m->dir),
                   state, m->perms, m->description[0] ? m->description : fa ? fa->description : "", category_of(m, fa), name,
-                  ours(m) ? also_in(m->id, src) : "-");
+                  ours(m) ? also_in(m->id, src) : "-", m->module_of);
     }
     /* an app in two feeds is listed once, from the first that has it */
     for (int i = 0; i < nfeed; i++) {
@@ -934,7 +985,7 @@ static int cmd_list(void)
         if (installed_find(fa->id) || feed_find(fa->id) != fa) continue;
         list_line(fa->id, fa->name, "-", fa->version[0] ? fa->version : "-", fa->size, 0,
                   fa->api > T48_API_LEVEL ? "unsupported" : "available", fa->perms, fa->description, category_of(NULL, fa),
-                  feed_name[fa->src], also_in(fa->id, fa->src));
+                  feed_name[fa->src], also_in(fa->id, fa->src), fa->module_of);
     }
     fflush(stdout);
     return 0;

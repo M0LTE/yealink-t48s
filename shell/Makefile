@@ -52,7 +52,7 @@ $(O)/apps: $(LIB) tests/crasher.c tests/crasher.json
 # app that tries to hear the microphone without the permission; for tests/sound/phonekeys.script an app that
 # takes over the phone keys, and the same without the permission; for tests/serial/, the serial ports app and the
 # same without the permission
-$(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/* ../libt48/examples/ports/*)
+$(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json tests/modhost.c tests/modhost.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/* ../libt48/examples/ports/*)
 	rm -rf $@ && mkdir -p $@/level2
 	cp -r ../libt48/$(O)/examples/fliptest $@/fliptest
 	cp -r ../libt48/$(O)/examples/tones $@/tones
@@ -75,13 +75,16 @@ $(O)/extra: $(LIB) tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.
 	mkdir -p $@/phonekeys
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/phonekeys/phonekeys tests/phonekeys.c $(LIB)
 	cp tests/phonekeys.json $@/phonekeys/manifest.json
+	mkdir -p $@/modhost
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/modhost/modhost tests/modhost.c $(LIB)
+	cp tests/modhost.json $@/modhost/manifest.json
 	cp -r $@/phonekeys $@/nophonekeys
 	cp -r $@/phonekeys $@/phonekeysbusy
 	sed -i -e 's/"id": "phonekeys"/"id": "phonekeysbusy"/' -e 's/"name": "Phone keys"/"name": "Phone keys busy"/' -e 's/"default": "1"/"default": "0"/' $@/phonekeysbusy/manifest.json
 	sed -i -e 's/"id": "phonekeys"/"id": "nophonekeys"/' -e 's/"name": "Phone keys"/"name": "No phone keys"/' -e 's/\["override-phone"\]/[]/' $@/nophonekeys/manifest.json
 
 # feeds on disk for the app manager's tests
-$(O)/feeds: $(O)/apps tests/mkfeeds.sh ../sdk/t48-pack
+$(O)/feeds: $(O)/apps $(O)/extra tests/mkfeeds.sh ../sdk/t48-pack
 	sh tests/mkfeeds.sh $(O)
 
 # apps installed by a test go in simdata/installed, settings in simdata/config

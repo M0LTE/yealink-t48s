@@ -10,10 +10,13 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "shell.h"
 
 struct manifest apps[MAX_APPS];
 int napps;
+struct manifest app_modules[MAX_MODULES];
+int nmodules;
 int manifest_scans;   /* how many times the list has been read: a count made from it is stale when this moves */
 
 int manifest_id_ok(const char *id)
@@ -160,6 +163,21 @@ int manifest_read(const char *dir, struct manifest *m, char *err, size_t errn)
         m->nfiles++;
     }
 
+    /* "module_of" (level 9): a module of that app. It needs a shell that knows modules,
+     * or an older one would list it as an app; a module of itself, or of nothing, is refused */
+    if (t48_json_get(txt, e, "module_of") &&
+        (!t48_json_str(t48_json_get(txt, e, "module_of"), e, m->module_of, sizeof m->module_of) ||
+         !manifest_id_ok(m->module_of) || !strcmp(m->module_of, m->id))) {
+        snprintf(err, errn, "\"module_of\" must be the id of another app");
+        free(txt);
+        return -1;
+    }
+    if (m->module_of[0] && m->api < T48_API_MODULES) {
+        snprintf(err, errn, "a module needs app API %d or more", T48_API_MODULES);
+        free(txt);
+        return -1;
+    }
+
     char icon[128];
     if (t48_json_str(t48_json_get(txt, e, "icon"), e, icon, sizeof icon) && icon[0] && icon[0] != '/' &&
         !strstr(icon, "..")) {
@@ -177,18 +195,87 @@ int manifest_read(const char *dir, struct manifest *m, char *err, size_t errn)
 static void read_manifest(const char *dir)
 {
     char err[200], path[400];
-    struct manifest *m = &apps[napps];
+    struct manifest m;
 
     snprintf(path, sizeof path, "%s/manifest.json", dir);
     if (access(path, F_OK) < 0) return;
-    if (manifest_read(dir, m, err, sizeof err) < 0) {
+    if (manifest_read(dir, &m, err, sizeof err) < 0) {
         logmsg("%s: %s; skipped", dir, err);
-        manifest_free(m);
+        manifest_free(&m);
         return;
     }
+    /* an earlier folder wins, whether what it has is an app or a module */
+    if (manifest_find(m.id)) { manifest_free(&m); return; }
+    if (m.module_of[0] && nmodules < MAX_MODULES) app_modules[nmodules++] = m;
+    else if (!m.module_of[0] && napps < MAX_APPS) apps[napps++] = m;
+    else manifest_free(&m);
+}
+
+const struct manifest *manifest_find(const char *id)
+{
     for (int i = 0; i < napps; i++)
-        if (!strcmp(apps[i].id, m->id)) { manifest_free(m); return; }  /* an earlier folder wins */
-    napps++;
+        if (!strcmp(apps[i].id, id)) return &apps[i];
+    for (int i = 0; i < nmodules; i++)
+        if (!strcmp(app_modules[i].id, id)) return &app_modules[i];
+    return NULL;
+}
+
+int manifest_modules_of(const char *id, const struct manifest **out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < nmodules && n < max; i++)
+        if (!strcmp(app_modules[i].module_of, id)) out[n++] = &app_modules[i];
+    return n;
+}
+
+struct found_module { char id[64], dir[256]; unsigned long dev, ino; };
+
+static int by_found_id(const void *a, const void *b)
+{
+    return strcmp(((const struct found_module *)a)->id, ((const struct found_module *)b)->id);
+}
+
+void manifest_modules_now(const char *dirs, const char *id, char *paths, size_t pn, char *sig, size_t sn)
+{
+    static char seen[MAX_APPS + MAX_MODULES][64];   /* an earlier folder wins, as in manifests_scan() */
+    static struct found_module found[MAX_MODULES];
+    int nseen = 0, nfound = 0;
+    paths[0] = sig[0] = 0;
+    char *list = strdup(dirs), *save = NULL;
+    for (char *d = list ? strtok_r(list, ":", &save) : NULL; d; d = strtok_r(NULL, ":", &save)) {
+        DIR *dp = opendir(d);
+        struct dirent *de;
+        if (!dp) continue;
+        while ((de = readdir(dp)) && nseen < MAX_APPS + MAX_MODULES) {
+            char path[300], err[200];
+            struct manifest m;
+            struct stat st;
+            int dup = 0;
+            if (de->d_name[0] == '.') continue;
+            snprintf(path, sizeof path, "%s/%s", d, de->d_name);
+            if (manifest_read(path, &m, err, sizeof err) < 0) { manifest_free(&m); continue; }
+            for (int i = 0; i < nseen; i++) dup |= !strcmp(seen[i], m.id);
+            if (!dup) snprintf(seen[nseen++], sizeof seen[0], "%s", m.id);
+            if (!dup && !strcmp(m.module_of, id) && nfound < MAX_MODULES && stat(m.dir, &st) == 0) {
+                struct found_module *f = &found[nfound++];
+                snprintf(f->id, sizeof f->id, "%s", m.id);
+                snprintf(f->dir, sizeof f->dir, "%s", m.dir);
+                f->dev = (unsigned long)st.st_dev;
+                f->ino = (unsigned long)st.st_ino;
+            }
+            manifest_free(&m);
+        }
+        closedir(dp);
+    }
+    free(list);
+    /* in order of id, so an app finds them the same way each time */
+    qsort(found, (size_t)nfound, sizeof found[0], by_found_id);
+    for (int i = 0; i < nfound; i++) {
+        size_t at = strlen(paths);
+        if (at + strlen(found[i].dir) + 2 < pn) snprintf(paths + at, pn - at, "%s%s", at ? ":" : "", found[i].dir);
+        at = strlen(sig);
+        snprintf(sig + at, sn - at, "%s:%lu:%lu;", found[i].dir, found[i].dev, found[i].ino);
+    }
 }
 
 static int by_name(const void *a, const void *b)
@@ -199,7 +286,8 @@ static int by_name(const void *a, const void *b)
 void manifests_scan(const char *dirs)
 {
     for (int i = 0; i < napps; i++) manifest_free(&apps[i]);
-    napps = 0;
+    for (int i = 0; i < nmodules; i++) manifest_free(&app_modules[i]);
+    napps = nmodules = 0;
     manifest_scans++;
 
     char *list = strdup(dirs), *save = NULL;
@@ -207,7 +295,7 @@ void manifests_scan(const char *dirs)
         DIR *dp = opendir(d);
         struct dirent *de;
         if (!dp) continue;
-        while ((de = readdir(dp)) && napps < MAX_APPS) {
+        while ((de = readdir(dp)) && (napps < MAX_APPS || nmodules < MAX_MODULES)) {
             char path[300];
             if (de->d_name[0] == '.') continue;
             snprintf(path, sizeof path, "%s/%s", d, de->d_name);
@@ -217,7 +305,9 @@ void manifests_scan(const char *dirs)
     }
     free(list);
     qsort(apps, (size_t)napps, sizeof apps[0], by_name);
-    logmsg("%d app%s installed", napps, napps == 1 ? "" : "s");
+    qsort(app_modules, (size_t)nmodules, sizeof app_modules[0], by_name);
+    if (nmodules) logmsg("%d app%s and %d module%s installed", napps, napps == 1 ? "" : "s", nmodules, nmodules == 1 ? "" : "s");
+    else logmsg("%d app%s installed", napps, napps == 1 ? "" : "s");
 }
 
 /* compare versions number by number: 0.10.0 is newer than 0.9.1 */
@@ -539,11 +629,13 @@ int manifest_updates(const char *state, const struct t48_feed *feeds, int nfeeds
     fclose(f);
     if (!text) return 0;
     text[len] = 0;
-    for (int i = 0; i < napps; i++) {
+    /* the apps, then the modules: an update to either is one to count */
+    for (int i = 0; i < napps + nmodules; i++) {
+        const struct manifest *m = i < napps ? &apps[i] : &app_modules[i - napps];
         char version[64];
-        int api = 0, has = 0, follows[T48_FEEDS], nf = app_follows(state, &apps[i], feeds, nfeeds, follows);
-        for (int k = 0; k < nf && !has; k++) has = offered_in(text, feeds[follows[k]].url, apps[i].id, version, sizeof version, &api);
-        if (has && api <= T48_API_LEVEL && manifest_version_cmp(version, apps[i].version) > 0) n++;
+        int api = 0, has = 0, follows[T48_FEEDS], nf = app_follows(state, m, feeds, nfeeds, follows);
+        for (int k = 0; k < nf && !has; k++) has = offered_in(text, feeds[follows[k]].url, m->id, version, sizeof version, &api);
+        if (has && api <= T48_API_LEVEL && manifest_version_cmp(version, m->version) > 0) n++;
     }
     free(text);
     return n;

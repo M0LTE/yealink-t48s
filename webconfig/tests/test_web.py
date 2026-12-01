@@ -1396,6 +1396,41 @@ class Paired(unittest.TestCase):
         self.assertEqual(b.flash("/apps"), (True, "Not downloaded: the app has no such file yet."))
         shutil.rmtree(d)
 
+    def test_75_modules(self):
+        """modules (API level 9): listed under their app, installed only beside it, removed with it"""
+        b, p = self.b, self.p
+        self.point(self.feed, 10)
+        page = b.get("/apps").body
+        # each module straight after its app, saying whose it is, with nothing to install until the app is in
+        host, extra, more = page.index("<h2>Module host</h2>"), page.index("<h2>Extra</h2>"), page.index("<h2>More</h2>")
+        self.assertTrue(host < extra < more, (host, extra, more))
+        self.assertNotIn("<h2 class='group'>", page[host:more])
+        self.assertIn("Module of Module host. It runs with Module host's permissions.", page)
+        self.assertIn("Install Module host first.", page)
+        self.assertNotIn("value='modhost.extra'><button class='primary'", page)
+        self.assertIn("Module of nothere.", page)                     # orphan.mod: its app is in no feed
+        text = self.bad("/apps/install", {"id": "modhost.extra"}, "/apps")
+        self.assertIn("Extra is a module of Module host: install Module host first", text)
+        self.assertFalse(os.path.exists(os.path.join(p.installed, "modhost.extra")))
+        # the app, then a module: no settings of its own, and its app's Remove says the modules go too
+        self.ok("/apps/install", {"id": "modhost"}, "/apps")
+        self.ok("/apps/install", {"id": "modhost.extra"}, "/apps")
+        page = b.get("/apps").body
+        self.assertIn("value='modhost.extra'><button type='submit' class='bad' data-ask='Remove Extra? It can no longer be used.'>", page)
+        self.assertIn("data-ask='Remove Module host? Deletes its data, settings and modules.'", page)
+        self.assertIn("value='modhost.more'><button class='primary' type='submit'>Install</button>", page)
+        # an update to a module is one to count, and to make
+        self.point(self.feed, 11)
+        page = b.get("/apps").body
+        self.assertIn("pill warn'>Update<", page[page.index("<h2>Extra</h2>"):])
+        self.ok("/apps/update", {"id": "modhost.extra"}, "/apps")
+        self.assertIn('"version": "1.1.0"', read(os.path.join(p.installed, "modhost.extra", "manifest.json")))
+        # the app goes with its modules
+        self.ok("/apps/remove", {"id": "modhost"}, "/apps")
+        self.assertFalse(os.path.exists(os.path.join(p.installed, "modhost.extra")))
+        self.assertFalse(os.path.exists(os.path.join(p.installed, "modhost")))
+        self.point(self.feed, 1)
+
     def test_80_access(self):
         b, p = self.b, self.p
         with open(os.path.join(p.access, "status"), "w") as f:

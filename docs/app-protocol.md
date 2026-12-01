@@ -1,6 +1,6 @@
 # The app protocol
 
-API level 8. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
+API level 9. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
 
 ## What an app is given
 
@@ -16,6 +16,7 @@ The shell starts the app's program from inside the app's folder, as an unprivile
 | `T48_FLIP_FD` | level 3: number of an open file holding the flip buffers (6 today). See [Flipping](#flipping) |
 | `T48_SOUND_FD` | level 4, with the `audio-out` permission: number of an open file holding the sound ring (7 today). See [Sound](#sound) |
 | `T48_MIC_FD` | level 7, with the `audio-in` permission: number of an open file holding the microphone ring (8 today). See [Microphone](#microphone) |
+| `T48_MODULES` | level 9: the folders of the app's installed [modules](#modules), in order of id, with colons between. Not set when it has none |
 
 The app has no access to the framebuffer, the input devices or the sound hardware and does not need any.
 
@@ -280,6 +281,29 @@ An app written for level 1 skips THEME and never looks at the font file: it keep
 
 Only one app runs at a time. Opening another closes the first.
 
+## Modules
+
+Level 9. A module is a package that extends one app: support for another radio or mode in a radio app, say. It is installed, updated and removed from the app manager as an app is ([apps.md](apps.md#modules)), but the shell never starts it and the launcher never shows it. The app runs it.
+
+- **Its manifest** names the app with `"module_of"` and asks for `"api": 9` or more, so firmware without modules refuses it rather than listing it as an app. `id`, `exec` and `api` are needed as for an app; `icon`, `screen`, `settings` and `files` are not used.
+- **The app is told where its modules are** in `T48_MODULES`: each module's folder, in order of id, with colons between. Each folder holds the module's `manifest.json` and its program, owned by root, readable and runnable by every app; the app reads whatever it needs from the manifest, such as its own keys for what a module does.
+- **The app runs a module's program itself,** as its own user, with what it has been given: its folder, its permissions, the descriptors the shell passed it. A module is given nothing of its own. Its `permissions` are shown to the owner, but it can only use those of its app. How an app and its modules talk is the app's business.
+- **The modules an app is started with stay the same while it is open.** Installing, updating or removing one of them closes the app, as changing the app itself does, so it starts again with the new set.
+- **A module goes in only beside its app,** and goes when its app is removed.
+
+```json
+{
+  "id": "radio.m17",
+  "name": "M17",
+  "version": "0.1.0",
+  "description": "M17 digital voice for Radio",
+  "api": 9,
+  "exec": "m17",
+  "module_of": "radio",
+  "permissions": []
+}
+```
+
 ## The manifest
 
 An installed app is a folder holding `manifest.json`, the program and an icon. The shell looks in `/data/apps` and `/usr/share/t48/apps`.
@@ -307,6 +331,7 @@ An installed app is a folder holding `manifest.json`, the program and an icon. T
 - `category`: one of `General`, `Games`, `Radio`, `Tools`, `Media`, as written. The app manager groups apps by it ([apps.md](apps.md)); without one the app is General. `t48-pack` refuses any other value and copies it into the feed. Older firmware ignores it.
 - `icon` is a binary PPM (P6) up to 96 x 96 for now; without one the launcher shows the name's first letter. PNG will follow when libt48 can read it.
 - `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `override-phone` is enforced: without it the app gets no [phone keys](#phone-keys). `serial` is enforced: without it the app is told of no [serial port](#serial-ports) and given none. `network` is not enforced yet.
+- `module_of` (level 9): the id of the app this package is a [module](#modules) of. Such a package needs `api` 9 or more and is never an app itself.
 - `settings`: each has a `key`, a `label`, a `type` (`text`, `number`, `bool` or `password`) and a `default`, and reaches the app as a SETTING message. The value is the manifest's default unless the owner has changed it in Settings, App settings ([settings.md](settings.md#an-apps-settings)), which keeps it in `/data/config/apps/<id>.conf`.
 - `files`: up to four files the owner may put in the app's own folder (`$T48_APP_DATA`) and take out again, from the Apps page of the [web setup page](web.md#an-apps-files): a code plug, a list of channels, a game's saves. Each has a `name` (letters, digits, `.`, `-` and `_`, not starting with a dot), a `label` shown to the owner (the name without one) and a `max` in bytes. No file may be bigger than 1 MB (`APP_FILE_MAX` in `shell/shell.h`): a `max` over that, or none, is 1 MB. Older firmware ignores it.
 

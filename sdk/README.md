@@ -58,7 +58,7 @@ A `.t48app` is a tar.gz holding one folder named after the app's id, with its `m
 }
 ```
 
-`category` is the manifest's, General if it has none; `t48-pack` refuses a manifest whose category is not one of General, Games, Radio, Tools, Media. `url` is relative to the address of `index.json`. A feed is just that file and the packages beside it on any web server.
+`category` is the manifest's, General if it has none; `t48-pack` refuses a manifest whose category is not one of General, Games, Radio, Tools, Media. A module's entry also has `module_of`, the app it belongs to; `t48-pack` refuses a module whose `module_of` is not another app's id, or whose `api` is below 9 ([app-protocol.md](../docs/app-protocol.md#modules)). `url` is relative to the address of `index.json`. A feed is just that file and the packages beside it on any web server.
 
 ## Building the SDK
 

@@ -16,6 +16,8 @@ import gzip, hashlib, io, json, os, re, sys, tarfile, time
 ID_RE = re.compile(r"^[a-z0-9._-]+$")
 # the fixed set of categories the app store groups by; General when a manifest has none
 CATEGORIES = ("General", "Games", "Radio", "Tools", "Media")
+# a module ("module_of": the app it extends, which runs it) needs firmware that knows modules
+API_MODULES = 9
 
 
 def die(msg):
@@ -36,6 +38,12 @@ def check_manifest(m, files):
         die("category must be one of " + ", ".join(CATEGORIES))
     if m.get("icon") and m["icon"] not in files:
         die(f"the icon \"{m['icon']}\" is not in the folder")
+    if "module_of" in m:
+        mo = m["module_of"]
+        if not isinstance(mo, str) or not ID_RE.match(mo) or mo in (".", "..") or mo == m["id"]:
+            die("module_of must be the id of another app")
+        if m["api"] < API_MODULES:
+            die(f"a module needs api {API_MODULES} or more")
 
 
 def pack(appdir, outdir):
@@ -100,6 +108,8 @@ def index(d, base):
         e["description"] = m.get("description", "")
         e["permissions"] = m.get("permissions", [])
         e["category"] = m["category"] if m.get("category") in CATEGORIES else "General"
+        if isinstance(m.get("module_of"), str) and ID_RE.match(m["module_of"]):
+            e["module_of"] = m["module_of"]
         e["url"] = (base.rstrip("/") + "/" + name) if base else name
         e["size"] = len(data)
         e["sha256"] = hashlib.sha256(data).hexdigest()
