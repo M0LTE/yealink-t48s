@@ -132,6 +132,8 @@ table.list th{text-align:left;font-size:.88rem;font-weight:400;color:var(--dim);
 table.list td{padding:8px 12px 8px 0;border-top:2px solid var(--bg);vertical-align:middle;overflow-wrap:anywhere}
 td.acts{text-align:right;white-space:nowrap;padding-right:0}
 td.acts form{margin-left:4px}
+/* a field among the actions (a feed's name): sized to it, not the cell, and as tall as the small buttons */
+td.acts input:not([type=checkbox]):not([type=range]):not([type=file]){width:10rem;padding:3px 8px;font-size:.88rem;margin-right:4px}
 /* choosing a theme: each as a small picture of itself, in its own colours and face */
 .themes{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin:0 0 16px;max-width:640px}
 .theme{display:block;cursor:pointer;position:relative}
@@ -159,6 +161,7 @@ h1{font-size:1.4rem;margin-bottom:16px}
 .card{padding:16px}
 form.danger,form.sub,details.sub{margin:16px -16px 0;padding:16px 16px 0}
 table.list th:nth-child(4),table.list td:nth-child(4),table.list th:nth-child(5),table.list td:nth-child(5){display:none}
+td.acts input:not([type=checkbox]):not([type=range]):not([type=file]){width:7rem}
 }
 
 /* Directory */
