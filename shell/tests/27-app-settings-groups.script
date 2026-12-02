@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# An app's settings under headings, with hints (docs/app-protocol.md#the-manifest): a
+# heading where "group" changes, the keys step over it, the hint is the quiet words after
+# the label, and the keyboard names the group. tests/grouped.json is the clock with more settings.
+run mkdir -p simdata/installed && cp -r extra/grouped simdata/installed/
+wait 200
+# the launcher reads the apps again
+key ok
+expect launcher
+key x
+expect idle
+touch 700 420
+expect settings
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row App_settings
+key ok
+expectstate settings.page appsettings
+key down
+expectstate settings.row Grouped
+key ok
+expectstate settings.page appconf
+# Title, Camera 1 (Name, Picture URL), Camera 2 (Name, Picture URL), Screen (Show seconds), Reset
+expectstate settings.rows 10
+expectstate settings.row Title
+expectstate settings.heading -
+expectstate settings.sub At_the_top
+shot shots/settings-app-groups.png
+key down
+expectstate settings.row Name
+expectstate settings.heading Camera_1
+expectstate settings.sub -
+expectstate settings.value Doorbell
+key ok
+expectstate kbd.title Camera_1:_Name
+expectstate kbd.text Doorbell
+key ok
+expectstate kbd closed
+expectstate cfg.apps:grouped.cam1_name Doorbell
+key down
+expectstate settings.row Picture_URL
+expectstate settings.heading Camera_1
+expectstate settings.sub JPEG,_http_or_https
+key down
+expectstate settings.row Name
+expectstate settings.heading Camera_2
+expectstate settings.value Porch
+key down
+key down
+expectstate settings.row Show_seconds
+expectstate settings.heading Screen
+expectstate settings.sub Draws_every_second
+expectstate settings.value on
+shot shots/settings-app-groups-end.png
+key down
+expectstate settings.row Reset_to_defaults
+# up over the Screen heading
+key up
+key up
+expectstate settings.row Picture_URL
+expectstate settings.heading Camera_2
+key x
+key x
+key x
+expect idle

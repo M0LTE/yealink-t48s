@@ -73,7 +73,7 @@ t48-apply network          # make the running phone follow a file changed by han
 
 ## An app's settings
 
-From the app's manifest ([app-protocol.md](app-protocol.md#the-manifest)): each has a key, a label, a default and a type.
+From the app's manifest ([app-protocol.md](app-protocol.md#the-manifest)): each has a key, a label, a default and a type, and may have a group and a hint. A group is a heading over its settings, which the keys step over; a hint is quiet words after the label, where there is room.
 
 | Type | Shown as |
 |---|---|

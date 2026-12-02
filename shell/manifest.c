@@ -70,7 +70,9 @@ int manifest_may(const struct manifest *m, const char *perm)
 void manifest_free(struct manifest *m)
 {
     free(m->icon.px);
-    for (int k = 0; k < m->nsettings; k++) { free(m->settings[k]); free(m->setting_label[k]); }
+    for (int k = 0; k < m->nsettings; k++) {
+        free(m->settings[k]); free(m->setting_label[k]); free(m->setting_hint[k]); free(m->setting_group[k]);
+    }
     memset(m, 0, sizeof *m);
 }
 
@@ -130,7 +132,7 @@ int manifest_read(const char *dir, struct manifest *m, char *err, size_t errn)
     }
     for (const char *v = t48_json_first(t48_json_get(txt, e, "settings"), e); v && m->nsettings < MAX_SETTINGS;
          v = t48_json_next(v, e)) {
-        char key[48], def[160] = "", kv[212], label[96] = "";
+        char key[48], def[160] = "", kv[212], label[96] = "", hint[160] = "", group[48] = "";
         const char *d = t48_json_get(v, e, "default");
         double num;
         if (!t48_json_str(t48_json_get(v, e, "key"), e, key, sizeof key) || !key[0] || strchr(key, '=')) continue;
@@ -143,7 +145,12 @@ int manifest_read(const char *dir, struct manifest *m, char *err, size_t errn)
             snprintf(label, sizeof label, "%s", key);
         if (!t48_json_str(t48_json_get(v, e, "type"), e, m->setting_type[m->nsettings], sizeof m->setting_type[0]))
             strcpy(m->setting_type[m->nsettings], "text");
+        /* hint and group (optional): firmware before them shows the settings flat, label alone */
+        if (!t48_json_str(t48_json_get(v, e, "hint"), e, hint, sizeof hint)) hint[0] = 0;
+        if (!t48_json_str(t48_json_get(v, e, "group"), e, group, sizeof group)) group[0] = 0;
         m->setting_label[m->nsettings] = strdup(label);
+        m->setting_hint[m->nsettings] = strdup(hint);
+        m->setting_group[m->nsettings] = strdup(group);
         m->settings[m->nsettings++] = strdup(kv);
     }
 

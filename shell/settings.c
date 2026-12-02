@@ -1356,16 +1356,21 @@ static void build_appconf(const char *id)
     snprintf(file, sizeof file, "apps/%s", m->id);
     for (int i = 0; i < m->nsettings; i++) {
         char key[48];
-        const char *eq = strchr(m->settings[i], '='), *type = m->setting_type[i];
+        const char *eq = strchr(m->settings[i], '='), *type = m->setting_type[i], *group = m->setting_group[i];
+        struct row *r;
         snprintf(key, sizeof key, "%.*s", (int)(eq - m->settings[i]), m->settings[i]);
+        /* a heading where the group changes (docs/app-protocol.md#the-manifest) */
+        if (group[0] && (!i || strcmp(group, m->setting_group[i - 1]))) add(R_HEAD, group);
         if (!strcmp(type, "bool")) {
-            struct row *r = add_stored(R_TOGGLE, m->setting_label[i], file, key, eq + 1, 0);
+            r = add_stored(R_TOGGLE, m->setting_label[i], file, key, eq + 1, 0);
             snprintf(r->value, sizeof r->value, "%s", !strcmp(r->value, "true") || !strcmp(r->value, "on") ? "on" : "off");
             r->choices = "true|false";
         } else {
-            add_stored(R_TEXT, m->setting_label[i], file, key, eq + 1,
-                       !strcmp(type, "password") ? F_PASSWORD : !strcmp(type, "number") ? F_DIGITS : 0);
+            r = add_stored(R_TEXT, m->setting_label[i], file, key, eq + 1,
+                           !strcmp(type, "password") ? F_PASSWORD : !strcmp(type, "number") ? F_DIGITS : 0);
         }
+        snprintf(r->sub, sizeof r->sub, "%s", m->setting_hint[i]);
+        if (group[0]) snprintf(r->arg, sizeof r->arg, "%s", group);   /* named on the keyboard: "Camera 1: Name" */
     }
     snprintf(add_action("Reset to defaults", A_APP_DEFAULTS, m->id)->def, sizeof rows[0].def, "%s", m->id);
 }
@@ -2077,7 +2082,10 @@ static void activate(int i, int dir)
     case R_TEXT:
         kbd_row = *r;
         /* a password starts empty: what is stored is never put on the screen */
-        t48_kbd_open(&kbd, (r->flags & F_PASSWORD) ? "New password (empty: no change)" : r->label,
+        char kt[sizeof r->arg + sizeof r->label + 2];
+        if (stack[depth].page == P_APPCONF && r->arg[0]) snprintf(kt, sizeof kt, "%s: %s", r->arg, r->label);
+        else snprintf(kt, sizeof kt, "%s", r->label);
+        t48_kbd_open(&kbd, (r->flags & F_PASSWORD) ? "New password (empty: no change)" : kt,
                      (r->flags & F_PASSWORD) ? "" : r->value,
                      !strcmp(r->file, "feed") ? (!strncmp(r->key, "name", 4) ? T48_FEED_NAME : 199) : 160,
                      ((r->flags & F_PASSWORD) ? T48_KBD_PASSWORD : 0) | ((r->flags & F_DIGITS) ? T48_KBD_DIGITS : 0));
@@ -2489,6 +2497,13 @@ static void draw_row(const struct row *r, int x, int y, int w, int selected)
     if (r->kind == R_TOGGLE) {
         ui_switch(right, y, h, !strcmp(r->value, "on"), selected);
         t48_text_fit(&ui, x + pad, ty, w - 140, f, text, r->label);
+        if (r->sub[0]) {
+            /* quiet words after the label, as on the other rows, where they fit left of the switch */
+            const t48_font *sf = &t48_font_small;
+            int lw = t48_text_width(f, r->label), gap = SMALL ? 8 : 12;
+            if (pad + lw + gap + t48_text_width(sf, r->sub) <= w - 140)
+                t48_text(&ui, x + pad + lw + gap, ty + f->height - sf->height - (SMALL ? 0 : 2), sf, ink.dim, r->sub);
+        }
         if ((r->flags & F_CODEC) && !SMALL) {
             /* touch: up and down the order, left of the switch (soft keys on a small screen) */
             int i = (int)(r - rows);
@@ -2729,6 +2744,12 @@ const char *settings_state(const char *key)
         return b[0] ? b : "-";
     }
     if (!strcmp(key, "kbd")) return depth >= 0 && kbd_open ? "open" : "closed";
+    if (!strcmp(key, "kbd.title")) {
+        if (depth < 0 || !kbd_open) return "-";
+        snprintf(b, sizeof b, "%s", kbd.title);
+        for (char *p = b; *p; p++) if (*p == ' ') *p = '_';
+        return b[0] ? b : "-";
+    }
     if (!strcmp(key, "kbd.text")) {
         if (depth < 0 || !kbd_open) return "-";
         if (kbd.flags & T48_KBD_PASSWORD) return "(hidden)";
@@ -2752,7 +2773,11 @@ const char *settings_state(const char *key)
     if (!strcmp(key, "settings.heading")) {
         /* the group the chosen row is in: the nearest heading above it */
         for (int i = depth >= 0 ? stack[depth].sel : -1; i >= 0 && i < nrows; i--)
-            if (rows[i].kind == R_HEAD) return rows[i].label;
+            if (rows[i].kind == R_HEAD) {
+                snprintf(b, sizeof b, "%s", rows[i].label);
+                for (char *p = b; *p; p++) if (*p == ' ') *p = '_';
+                return b;
+            }
         return "-";
     }
     if (!strcmp(key, "store")) return store_state == ST_LOADING ? "loading" : store_state == ST_LOADED ? (nfeed_errors ? "error" : "loaded") : "none";
@@ -2770,7 +2795,12 @@ const char *settings_state(const char *key)
         return a && a->also[0] ? a->also : "-";
     }
     if (!strcmp(key, "feeds")) { struct t48_feed fl[T48_FEEDS]; snprintf(b, sizeof b, "%d", feeds_list(fl)); return b; }
-    if (!strcmp(key, "settings.sub")) return depth >= 0 && stack[depth].sel < nrows && rows[stack[depth].sel].sub[0] ? rows[stack[depth].sel].sub : "-";
+    if (!strcmp(key, "settings.sub")) {
+        if (depth < 0 || stack[depth].sel >= nrows || !rows[stack[depth].sel].sub[0]) return "-";
+        snprintf(b, sizeof b, "%s", rows[stack[depth].sel].sub);
+        for (char *p = b; *p; p++) if (*p == ' ') *p = '_';
+        return b;
+    }
     if (!strncmp(key, "store.", 6)) {
         const struct store_app *a = store_find(key + 6);
         return a ? a->state : "none";

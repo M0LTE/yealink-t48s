@@ -1,0 +1,19 @@
+{
+  "id": "grouped",
+  "name": "Grouped",
+  "version": "0.1.0",
+  "description": "Settings under headings, with hints: the example clock with more settings (a test)",
+  "api": 1,
+  "exec": "clock",
+  "category": "Tools",
+  "icon": "icon.ppm",
+  "permissions": [],
+  "settings": [
+    { "key": "title", "label": "Title", "type": "text", "default": "Grouped", "hint": "At the top" },
+    { "key": "cam1_name", "label": "Name", "group": "Camera 1", "type": "text", "default": "Doorbell" },
+    { "key": "cam1_url", "label": "Picture URL", "group": "Camera 1", "type": "text", "default": "", "hint": "JPEG, http or https" },
+    { "key": "cam2_name", "label": "Name", "group": "Camera 2", "type": "text", "default": "Porch" },
+    { "key": "cam2_url", "label": "Picture URL", "group": "Camera 2", "type": "text", "default": "", "hint": "JPEG, http or https" },
+    { "key": "seconds", "label": "Show seconds", "group": "Screen", "type": "bool", "default": true, "hint": "Draws every second" }
+  ]
+}
