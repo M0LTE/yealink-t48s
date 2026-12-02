@@ -1,6 +1,6 @@
 # The app protocol
 
-API level 9. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
+API level 10. This is the contract between the shell (`t48-shell`) and an app. `libt48` wraps it for C programs, but an app in any language can speak it directly. The C definitions are in [`libt48/include/t48_proto.h`](../libt48/include/t48_proto.h). The design reasons are in [architecture.md](architecture.md#screen-and-input).
 
 ## What an app is given
 
@@ -78,6 +78,7 @@ App to shell:
 | 0x8a | CALLS | level 7: `u8 on, u8 0 x 3`. 1: this app shows incoming calls itself ([Phone keys](#phone-keys)); 0, the default: they are turned away while it is in front |
 | 0x8b | CALL_DO | level 7: `u8 act, u8 route, u8 0 x 2`. For the call it is showing: 1 answer on `route` (as ROUTE), 2 reject (the caller hears busy), 3 sound the ringer, 4 silence it |
 | 0x8c | PORT_OPEN | level 8: `u16 id, u16 0`. Give me this serial port |
+| 0x8d | VOLUME | level 10: `u8 level, u8 pad[3]`. Play my sound at this volume, 0 to 15, and send me the volume keys. See [The app's own volume](#the-apps-own-volume) |
 
 Key codes: digits, `*` and `#` are their ASCII characters; up 0x100, down 0x101, left 0x102, right 0x103, OK 0x104, back 0x105. Level 3: the four soft keys of a phone that has them, left to right, 0x110 to 0x113.
 
@@ -132,7 +133,7 @@ u32 waiting     the app's: not 0 asks to be woken when rd moves
 - **How much to keep waiting:** 320 samples or more whenever the service comes for them, or there is a gap. A sound starts when 320 are there, or after 60 ms if it is shorter than that.
 - **Delay:** what is waiting, plus `delay`, plus 10 ms on average for the service's next take. Measured on the T48S with 640 samples waiting at most: 65 ms from a write to the loudspeaker.
 - **Stop writing and there is silence.** Nothing is played twice. `dry` counts each time the ring ran out.
-- **Where it is heard:** the loudspeaker, at the owner's Apps volume. The volume keys change that volume while the app is in front. The [loudspeaker's limit](audiod.md#the-loudspeakers-limit) applies: a full-scale sample at volume 15 is on it, so sound from an app is quiet beside a desktop loudspeaker, and nothing an app writes can be louder.
+- **Where it is heard:** the loudspeaker, at the owner's Apps volume, unless the app holds [its own volume](#the-apps-own-volume). The volume keys change that volume while the app is in front. The [loudspeaker's limit](audiod.md#the-loudspeakers-limit) applies: a full-scale sample at volume 15 is on it, so sound from an app is quiet beside a desktop loudspeaker, and nothing an app writes can be louder.
 - **Calls win.** `state` 2: the phone is ringing, playing a tone, or in a call. Samples are taken at the same rate and not played. Lifting the handset, Speaker and Headset start a call as they always do; the app is paused.
 - **Off the screen is silent,** from PAUSE on, and what was waiting is dropped. `state` 0: nothing is taken. Throw samples away at the rate they would have played, so a program that keeps time by its sound still does. `state` is also 0 when there is no audio service, as in the simulator.
 - **No `T48_SOUND_FD`:** no permission, a level 3 shell, or a kernel without memfd (Linux 3.6). Carry on without sound.
@@ -140,6 +141,18 @@ u32 waiting     the app's: not 0 asks to be woken when rd moves
 With libt48: `t48_sound_open()`, then `t48_sound_write()` (waits for room) or `t48_sound_put()` and `t48_sound_free()` (never wait), `t48_sound_latency_us()`, `t48_sound_buffer()` for how much may wait (1024 samples unless told), `t48_sound_close()`. They do all of the above, the throwing away included, so an app need not look at `state`. `t48_resample()` turns 8000 to 96000 Hz, mono or stereo, into the ring's format in whole numbers: a mean when going down, a straight line going up. The smallest program that plays anything is [`libt48/examples/tones`](../libt48/examples/tones/tones.c).
 
 In the simulator there is no sound: writing keeps the right pace and the samples go nowhere. To hear or measure them, run `t48-audiod --spk out.wav` and give the simulator `--audio` with its control socket.
+
+### The app's own volume
+
+Level 10. An app can hold its own volume, so the volume keys change how loud that app is and nothing else, and the app decides what they do.
+
+- **Taking it:** the app sends VOLUME with a level, 0 (silent) to 15 (a full-scale sample on the loudspeaker's limit). From then on, while it is in front, its sound plays at that level, whatever the owner's Apps volume, and the volume keys come to it as KEY `T48_KEY_VOLUP` (0x130) and `T48_KEY_VOLDOWN` (0x131), each press and release.
+- **The app keeps it:** it sends VOLUME again with each change, saves the level wherever it keeps its own things (a file in `$T48_APP_DATA`), and sends it again when it starts. It shows the level itself: the shell shows nothing over an app.
+- **Off the screen, or gone,** app sound is at the owner's Apps volume again, and the volume keys are the shell's. Back in front, the app's level applies again without it sending anything. The owner's Apps volume is never changed by it.
+- **Until it sends VOLUME,** and for an app below level 10, nothing changes: the shell keeps the volume keys, and the app's sound plays at the owner's Apps volume. An app built with a newer libt48 does not get the keys just for that.
+- **An older shell** skips VOLUME and keeps the keys. HELLO's `api` says which: below 10, it is the owner's volume.
+
+With libt48: `t48_sound_volume(level)`, and `t48_volume_own()` says whether the shell lets the app hold it. An app that keeps a radio's or a player's volume in its own screens would call `t48_sound_volume()` at start with the saved level, then on each key.
 
 ## Microphone
 
@@ -174,7 +187,7 @@ In the simulator there is no microphone unless it is given an audio service: run
 Level 7, for an app whose manifest has the `override-phone` permission, while it is in front. HELLO's flag 4 says it has them; with libt48, `t48_phone_keys()`. The app takes priority over the phone: a radio in the middle of a transmission is never cut off by a call.
 
 - **The keys.** Lifting the handset and the phone keys come to the app as KEY, each press and release, in place of starting a call: `0x120` HOOK (press: the handset lifted; release: put down), `0x121` SPEAKER, `0x122` HEADSET, `0x123` MUTE, `0x124` HOLD, `0x125` TRANSFER, `0x126` REDIAL, `0x127` MESSAGE.
-- **The shell keeps** the volume keys and Home (a long press on X), which is how the owner leaves the app to make a call.
+- **The shell keeps** Home (a long press on X), which is how the owner leaves the app to make a call, and the volume keys unless the app holds [its own volume](#the-apps-own-volume).
 - **Where the handset is.** After START and RESUME a handset already lifted is sent as a HOOK press. PAUSE means every phone key is up: anything the app did because one was down ends there.
 - **Leaving with the handset lifted** (Home, a crash) starts nothing: no dial tone until the handset has been put down and lifted again.
 - **ROUTE** moves the app's [sound](#sound) and [microphone](#microphone) to the handset or headset, and back to the loudspeaker. Off the screen they go back to the loudspeaker by themselves and stay there: an app that wants the handset again when it is back sends ROUTE again (a handset still lifted comes as a HOOK press). The ringer always uses the loudspeaker.
@@ -274,7 +287,7 @@ An app written for level 1 skips THEME and never looks at the font file: it keep
 ## Life of an app
 
 1. The shell sends HELLO, the settings, THEME, START. The app answers READY and sends its first DAMAGE. An app that has not answered within 5 seconds is killed.
-2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are not sent, except to an app that has taken them over, which gets all but Volume ([Phone keys](#phone-keys), level 7).
+2. While in front it gets KEY and TOUCH, each press and each release, as the kernel reports them (it reads the keys every 20 ms and the touchscreen every 10 ms). Apps get digits, `*`, `#`, arrows, OK and back, and at level 3 the soft keys. Back is a short press on X, sent when X is released. **A long press on X is Home.** It is never sent, the shell acts on it whatever the app is doing, flipping or not, and it is the one way out that an app cannot take away. The phone keys (hook, Speakerphone, Headset, Mute, Volume, Hold, Transfer, Redial, Message) are not sent, except to an app that has taken them over, which gets all but Volume ([Phone keys](#phone-keys), level 7). Volume goes to an app that holds [its own volume](#the-apps-own-volume) (level 10).
 3. PAUSE arrives when the owner goes Home or a call takes the screen. Its sound stops at that moment, and its [lamps](#lamps) go back to the phone. The app should stop drawing, close network connections and forget any keys it thinks are held. One second later (or at once if it sends PAUSED) it is frozen with SIGSTOP. RESUME follows a SIGCONT; the shell repaints the whole screen from the buffer at that moment, so an app whose picture is still right has nothing to send.
 4. QUIT means go. An app still there after one second is killed. An app may also just exit when it is finished: exit status 0 returns to the launcher quietly, anything else (or a crash) shows the owner a message.
 5. An app that stops reading its socket for so long that the shell cannot queue more events is killed.

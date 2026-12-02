@@ -806,6 +806,11 @@ void shell_key(int code, int down)
 {
     if (backlight_key(code, down)) return;   /* it woke a dark screen, and that is all it does */
     if (code >= SK_VOLDOWN) {
+        /* an app that holds its own volume (level 10) gets the volume keys */
+        if ((code == SK_VOLUP || code == SK_VOLDOWN) && app_volume_keys()) {
+            app_key(code == SK_VOLUP ? T48_KEY_VOLUP : T48_KEY_VOLDOWN, down);
+            return;
+        }
         /* an app that has taken over the phone keys (override-phone) gets
          * them all but the volume keys, in place of the phone */
         int k = code == SK_SPEAKER ? T48_KEY_SPEAKER : code == SK_HEADSET ? T48_KEY_HEADSET : code == SK_MUTE ? T48_KEY_MUTE

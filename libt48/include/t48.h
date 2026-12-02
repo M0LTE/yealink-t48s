@@ -344,7 +344,8 @@ int t48_flip_period_us(void);         /* one refresh of the screen, in microseco
  *     if (t48_sound_open() == 0) t48_sound_write(samples, n);
  *
  * It comes from the loudspeaker at the owner's Apps volume (the volume keys,
- * while the app is in front). A call silences it and it comes back after.
+ * while the app is in front), unless the app holds its own volume (below).
+ * A call silences it and it comes back after.
  * Off the screen the app is silent. In both cases, and in the simulator,
  * writing goes on working at the same pace, into nothing: an app need not
  * know. An app that stops writing is silence. */
@@ -364,6 +365,15 @@ int t48_sound_latency_us(void);
 int t48_sound_playing(void);                      /* 1: heard now. 0: held by a call, off the screen, or no audio service */
 unsigned t48_sound_dry(void);                     /* times the queue ran empty while playing: a count of gaps, and of sounds that ended */
 int t48_sound_rate(void);                         /* 16000 */
+/* Level 10: hold the app's own volume. After the first call its sound plays at
+ * this level, 0 (silent) to T48_VOLUME_MAX (15, a full-scale sample on the
+ * loudspeaker's limit), while it is in front, whatever the owner's Apps volume;
+ * and the volume keys come to it as T48_KEY_VOLUP and T48_KEY_VOLDOWN instead
+ * of changing that. Call it again with each change. The app keeps the level
+ * (a setting, a file in its folder) and shows it: the shell shows nothing.
+ * An older shell ignores it, and keeps the keys. */
+void t48_sound_volume(int level);
+int t48_volume_own(void);                         /* 1: the shell lets this app hold its own volume (level 10) */
 
 /* ---------- microphone (level 7) ----------
  *
@@ -402,7 +412,8 @@ int t48_mic_rate(void);                           /* 16000 */
  * A handset already lifted when the app starts or comes back to the front is
  * sent as T48_KEY_HOOK down. A pause means every phone key is up: anything
  * the app was holding down because of one ends there. Home (a long press on
- * X) and the volume keys are always the shell's.
+ * X) is always the shell's, and the volume keys are unless the app holds its
+ * own volume (t48_sound_volume).
  *
  * t48_audio_route() moves the app's sound and microphone to the handset or
  * headset and back to the loudspeaker (T48_ROUTE_*). Off the screen they go

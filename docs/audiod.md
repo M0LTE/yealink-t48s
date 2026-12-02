@@ -106,7 +106,7 @@ What the shell does with it:
 - **Handset lifted, or Speaker or Headset pressed:** ROUTE, then TONE dial if there is no call. First digit: TONE off. Each digit: KEY.
 - **Dialling out:** TONE ringback on baresip's `CALL_RINGING`, TONE off on `CALL_ESTABLISHED`, TONE busy or error if the call fails. On hook: TONE off, ROUTE none.
 - **Call coming in:** RING 1. To answer: RING 0, then ROUTE, then tell baresip to accept. (In that order, so the answering owner never hears a call waiting beep.) Rejected or missed: RING 0.
-- **Volume keys:** VOLUME for the route in use; on hook the ringer, or apps while an app with sound is in front. The shell saves the number.
+- **Volume keys:** VOLUME for the route in use; on hook the ringer, or apps while an app with sound is in front. The shell saves the number. An app that holds its own volume (level 10, [app-protocol.md](app-protocol.md#the-apps-own-volume)) gets the keys instead, and while it is in front the shell gives the service the app's level for apps, saving nothing; the owner's level goes back when it leaves the front.
 - **An app with the `audio-out` permission starts:** APP 2 with its ring. APP 1 the moment it is paused, 2 when it is back, 0 when it has gone. Sent again, with the ring, if the service restarts.
 - **An app with the `audio-in` permission starts:** MIC 1 with its ring. MIC 2 while the app has asked for the microphone and is in front, 1 otherwise (at once on PAUSE), 0 when it has gone. Sent again, with the ring, if the service restarts.
 

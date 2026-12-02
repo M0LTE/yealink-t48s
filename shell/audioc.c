@@ -126,6 +126,8 @@ void audioc_mic(int what, int ring_fd)
 
 void audioc_volume(int which, int level)
 {
+    /* app sound: the app's own volume while it holds one (level 10, app.c) */
+    if (which == T48AC_VOL_APP) level = app_volume_for(level);
     unsigned char b[2] = {(unsigned char)which, (unsigned char)level};
     send_msg(T48AC_VOLUME, b, 2);
 }

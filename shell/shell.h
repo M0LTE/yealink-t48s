@@ -514,6 +514,8 @@ int app_fd(void);                          /* -1 if none */
 int app_sound(void);                       /* the app in front has sound: the volume keys are its */
 int app_phone_keys(void);                  /* the app in front has the hook and phone keys (override-phone) */
 int app_takes_calls(void);                 /* ...and shows incoming calls itself (CALLS 1) */
+int app_volume_keys(void);                 /* the app in front holds its own volume and has the volume keys (level 10) */
+int app_volume_for(int shared);            /* the Apps volume to play at: the app's own while it holds one, else shared */
 void app_call_notify(int ringing, const char *number, const char *name);   /* CALL to the app */
 void app_sound_link(void);                 /* the audio service is there (again): hand it the app's ring */
 int app_flip(void);                        /* the flip buffer the app last asked for, -1: it draws by DAMAGE */

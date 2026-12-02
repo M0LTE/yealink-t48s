@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# An app that holds its own volume (level 10, docs/app-protocol.md#the-volume), with
+# the audio service on its file backend (sound-test.sh starts it): its level is what
+# app sound plays at while it is in front, the volume keys come to it, and the
+# owner's Apps volume is untouched and comes back when it leaves the front.
+run mkdir -p simdata/installed && cp -r extra/ownvolume simdata/installed/
+waitstate audio up 3000
+expectstate vol.apps 12
+waitstate audio.vol.apps 12 500
+key ok
+expect launcher
+# Clock, Crasher, Own volume
+key right
+key right
+key ok
+waitframe 3000
+expect app
+expectstate appid ownvolume
+# it starts at 4: the audio service plays at that, the Apps volume stays 12
+waitstate audio.vol.apps 4 1000
+expectstate vol.apps 12
+run grep -q "ownvolume: own volume: yes" sim-volume.log
+run grep -q "app ownvolume holds its own volume" sim-volume.log
+# the volume keys are its: up once, down twice
+key volup
+waitstate audio.vol.apps 5 500
+key voldown
+key voldown
+waitstate audio.vol.apps 3 500
+expectstate vol.apps 12
+expectstate vol.ringer 13
+run grep -q "ownvolume: volume 5" sim-volume.log
+run grep -q "ownvolume: volume 3" sim-volume.log
+# Home: the owner's Apps volume again; the keys are the shell's
+key x 1000
+expect launcher
+waitstate audio.vol.apps 12 500
+# back in front: its own level again
+key ok
+expect app
+waitstate audio.vol.apps 3 500
+# closed: the owner's again, unchanged
+key x
+waitscreen launcher 2000
+expectstate app none
+waitstate audio.vol.apps 12 500
+expectstate vol.apps 12

@@ -51,8 +51,8 @@ $(O)/apps: $(LIB) tests/crasher.c tests/crasher.json
 # again as an app that takes any size of screen (tests/small/04-apps.script); and for tests/sound/mic.script an
 # app that tries to hear the microphone without the permission; for tests/sound/phonekeys.script an app that
 # takes over the phone keys, and the same without the permission; for tests/serial/, the serial ports app and the
-# same without the permission; for tests/27-app-settings-groups.script the clock with settings in groups
-$(O)/extra: $(LIB) tests/grouped.json tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json tests/modhost.c tests/modhost.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/* ../libt48/examples/ports/*)
+# same without the permission; for tests/sound/volume.script an app that holds its own volume; for tests/27-app-settings-groups.script the clock with settings in groups
+$(O)/extra: $(LIB) tests/grouped.json tests/level2.c tests/level2.json tests/sneaky.c tests/sneaky.json tests/phonekeys.c tests/phonekeys.json tests/modhost.c tests/modhost.json tests/ownvolume.c tests/ownvolume.json $(wildcard ../libt48/examples/fliptest/* ../libt48/examples/tones/* ../libt48/examples/lamps/* ../libt48/examples/mic/* ../libt48/examples/ports/*)
 	rm -rf $@ && mkdir -p $@/level2
 	cp -r ../libt48/$(O)/examples/fliptest $@/fliptest
 	cp -r ../libt48/$(O)/examples/tones $@/tones
@@ -78,6 +78,9 @@ $(O)/extra: $(LIB) tests/grouped.json tests/level2.c tests/level2.json tests/sne
 	mkdir -p $@/modhost
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/modhost/modhost tests/modhost.c $(LIB)
 	cp tests/modhost.json $@/modhost/manifest.json
+	mkdir -p $@/ownvolume
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@/ownvolume/ownvolume tests/ownvolume.c $(LIB)
+	cp tests/ownvolume.json $@/ownvolume/manifest.json
 	cp -r ../libt48/$(O)/examples/clock $@/grouped
 	cp tests/grouped.json $@/grouped/manifest.json
 	cp -r $@/phonekeys $@/nophonekeys
