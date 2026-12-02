@@ -434,6 +434,8 @@ struct manifest {
     char module_of[64];  /* "module_of": the app this is a module of; "" for an app */
     char *settings[MAX_SETTINGS];  /* "key=default" */
     char *setting_label[MAX_SETTINGS];
+    char *setting_hint[MAX_SETTINGS];    /* "hint": a line saying more, "" without one */
+    char *setting_group[MAX_SETTINGS];   /* "group": the heading it is shown under, "" for none */
     char setting_type[MAX_SETTINGS][12];   /* text, number, bool, password */
     int nsettings;
     struct manifest_file files[MANIFEST_FILES];

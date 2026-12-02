@@ -1396,6 +1396,49 @@ class Paired(unittest.TestCase):
         self.assertEqual(b.flash("/apps"), (True, "Not downloaded: the app has no such file yet."))
         shutil.rmtree(d)
 
+    def test_74_app_setting_groups(self):
+        """an app's settings under headings, each group a grid of its own, with hints under the fields"""
+        b, p = self.b, self.p
+        d = os.path.join(p.installed, "grouped")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            f.write("""{"id": "grouped", "name": "Grouped", "version": "1.0.0", "api": 1, "exec": "grouped",
+                       "settings": [
+                         {"key": "title", "label": "Title", "default": "G", "hint": "At the <top>"},
+                         {"key": "c1", "label": "Name", "group": "Camera 1", "default": "Door"},
+                         {"key": "u1", "label": "Picture URL", "group": "Camera 1", "default": "", "hint": "JPEG"},
+                         {"key": "c2", "label": "Name", "group": "Camera 2", "default": "Porch"},
+                         {"key": "fill", "label": "Fill", "group": "Screen", "type": "bool", "default": false, "hint": "Cuts the edges"}]}""")
+        open(os.path.join(d, "grouped"), "w").close()
+        page = b.get("/apps").body
+        form = page[page.index("name='id' value='grouped'><div class='fields'>"):]
+        form = form[:form.index("</form>")]
+        # ungrouped first, then a heading and its own grid where the group changes; the hint escaped
+        self.assertRegex(form, r"^name='id' value='grouped'><div class='fields'><label class='field'><span>Title</span>"
+                               r"<input name='s_title' value='G'[^>]*><small>At the &lt;top&gt;</small></label></div>"
+                               r"<h3>Camera 1</h3><div class='fields'><label class='field'><span>Name</span>")
+        self.assertIn("<h3>Camera 2</h3>", form)
+        self.assertIn("<h3>Screen</h3><div class='fields'><label class='check'><input type='checkbox' name='s_fill' value='true'> "
+                      "<span>Fill<small>Cuts the edges</small></span></label></div>", form)
+        self.assertEqual(form.count("<div class='fields'>"), 4)
+        self.assertEqual(form.count("<div"), form.count("</div>"))
+        # saved as before
+        self.ok("/apps/settings", {"id": "grouped", "s_title": "T", "s_c1": "Gate", "s_u1": "", "s_c2": "Porch", "s_fill": "true"}, "/apps")
+        self.assertIn("c1=Gate", read(os.path.join(p.config, "apps", "grouped.conf")))
+        self.assertIn("fill=true", read(os.path.join(p.config, "apps", "grouped.conf")))
+        # the first setting in a group: its heading comes before the first grid, never in it
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            f.write("""{"id": "grouped", "name": "Grouped", "version": "1.0.1", "api": 1, "exec": "grouped",
+                       "settings": [{"key": "c1", "label": "Name", "group": "Camera 1", "default": "Door"},
+                                    {"key": "u1", "label": "Picture URL", "group": "Camera 1", "default": ""}]}""")
+        page = b.get("/apps").body
+        self.assertIn("name='id' value='grouped'><h3>Camera 1</h3><div class='fields'><label class='field'><span>Name</span>", page)
+        form = page[page.index("name='id' value='grouped'><h3>"):]
+        form = form[:form.index("</form>")]
+        self.assertEqual(form.count("<div class='fields'>"), 1)
+        self.assertEqual(form.count("<div"), form.count("</div>"))
+        shutil.rmtree(d)
+
     def test_75_modules(self):
         """modules (API level 9): listed under their app, installed only beside it, removed with it"""
         b, p = self.b, self.p

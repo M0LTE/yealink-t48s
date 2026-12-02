@@ -332,7 +332,13 @@ An installed app is a folder holding `manifest.json`, the program and an icon. T
 - `icon` is a binary PPM (P6) up to 96 x 96 for now; without one the launcher shows the name's first letter. PNG will follow when libt48 can read it.
 - `permissions` is shown to the owner by the app manager ([apps.md](apps.md)). `audio-out` is enforced: without it the app is given no [sound](#sound). `lamps` is enforced: without it the app cannot set a [lamp](#lamps). `audio-in` is enforced: without it the app is given no [microphone](#microphone). `override-phone` is enforced: without it the app gets no [phone keys](#phone-keys). `serial` is enforced: without it the app is told of no [serial port](#serial-ports) and given none. `network` is not enforced yet.
 - `module_of` (level 9): the id of the app this package is a [module](#modules) of. Such a package needs `api` 9 or more and is never an app itself.
-- `settings`: each has a `key`, a `label`, a `type` (`text`, `number`, `bool` or `password`) and a `default`, and reaches the app as a SETTING message. The value is the manifest's default unless the owner has changed it in Settings, App settings ([settings.md](settings.md#an-apps-settings)), which keeps it in `/data/config/apps/<id>.conf`.
+- `settings`: each has a `key`, a `label`, a `type` (`text`, `number`, `bool` or `password`) and a `default`, and reaches the app as a SETTING message. The value is the manifest's default unless the owner has changed it in Settings, App settings ([settings.md](settings.md#an-apps-settings)), which keeps it in `/data/config/apps/<id>.conf`. Up to 16; the rest are ignored. Two more words are optional, and older firmware ignores them, showing the settings in one list with the label alone:
+  - `group`: the heading a setting is shown under, up to 47 characters. A heading goes where the group changes from the setting before, so keep a group's settings together; a setting with none has no heading. Labels can then be short: `"Name"` under `"Camera 1"`, not `"Camera 1 name"`. The phone's keyboard shows the two together, `Camera 1: Name`.
+  - `hint`: a few words that say more, up to 159 characters: a unit, a range, a format. The web setup page puts it under the field; the phone, in quiet text after the label where it fits, so put what matters first.
+
+  ```json
+  { "key": "cam1_url", "label": "Picture URL", "group": "Camera 1", "type": "text", "default": "", "hint": "JPEG, http or https" }
+  ```
 - `files`: up to four files the owner may put in the app's own folder (`$T48_APP_DATA`) and take out again, from the Apps page of the [web setup page](web.md#an-apps-files): a code plug, a list of channels, a game's saves. Each has a `name` (letters, digits, `.`, `-` and `_`, not starting with a dot), a `label` shown to the owner (the name without one) and a `max` in bytes. No file may be bigger than 1 MB (`APP_FILE_MAX` in `shell/shell.h`): a `max` over that, or none, is 1 MB. Older firmware ignores it.
 
   ```json

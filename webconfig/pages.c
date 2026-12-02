@@ -1373,24 +1373,32 @@ static void app_settings_form(struct req *r, const struct manifest *m)
     snprintf(file, sizeof file, "apps/%s", m->id);
     H("<details class='sub'><summary>Settings</summary>");
     form_begin(r, "/apps/settings", NULL);
-    H("<input type='hidden' name='id' value='%s'><div class='fields'>", m->id);
+    H("<input type='hidden' name='id' value='%s'>", m->id);
     for (int k = 0; k < m->nsettings; k++) {
         char key[48], *def = strchr(m->settings[k], '=');
-        const char *type = m->setting_type[k];
+        const char *type = m->setting_type[k], *hint = m->setting_hint[k], *group = m->setting_group[k];
         snprintf(key, sizeof key, "%.*s", (int)(def - m->settings[k]), m->settings[k]);
         snprintf(name, sizeof name, "s_%s", key);
         const char *v = val(file, key, def + 1);
+        /* a heading and a grid of its own where the group changes (docs/app-protocol.md#the-manifest) */
+        if (!k || strcmp(group, m->setting_group[k - 1])) {
+            if (k) H("</div>");
+            if (group[0]) H("<h3>%s</h3>", group);
+            H("<div class='fields'>");
+        }
         if (!strcmp(type, "bool"))
-            H("<label class='check'><input type='checkbox' name='%s' value='true'%r> %s</label>", name, !strcmp(v, "true") ? " checked" : "", m->setting_label[k]);
+            H("<label class='check'><input type='checkbox' name='%s' value='true'%r> <span>%s", name, !strcmp(v, "true") ? " checked" : "", m->setting_label[k]);
         else if (!strcmp(type, "password"))
-            H("<label class='field'><span>%s</span><input type='password' name='%s' value='' maxlength='200' autocomplete='new-password' placeholder='%r'></label>",
+            H("<label class='field'><span>%s</span><input type='password' name='%s' value='' maxlength='200' autocomplete='new-password' placeholder='%r'>",
               m->setting_label[k], name, val(file, key, "")[0] ? "Set. Empty keeps it" : "Not set");
         else
-            H("<label class='field'><span>%s</span><input name='%s' value='%s' maxlength='200' %r></label>", m->setting_label[k], name, v,
+            H("<label class='field'><span>%s</span><input name='%s' value='%s' maxlength='200' %r>", m->setting_label[k], name, v,
               !strcmp(type, "number") ? "inputmode='decimal'" : "");
+        if (hint[0]) H("<small>%s</small>", hint);
+        H("%r</label>", !strcmp(type, "bool") ? "</span>" : "");
     }
-    H("</div><div class='actions'><button class='primary' type='submit'>Save</button> "
-      "<button type='submit' name='defaults' value='yes' formnovalidate>Reset to defaults</button></div></form></details>");
+    H("%r<div class='actions'><button class='primary' type='submit'>Save</button> ", m->nsettings ? "</div>" : "");
+    H("<button type='submit' name='defaults' value='yes' formnovalidate>Reset to defaults</button></div></form></details>");
 }
 
 /* ---------- an app's files: what its manifest offers, in its own folder (docs/web.md) ---------- */
