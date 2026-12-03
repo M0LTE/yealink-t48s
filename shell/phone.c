@@ -96,6 +96,7 @@ static struct {
     char ended[64], ended_detail[64];
     int ended_ms;
     int vol[T48AC_VOL_COUNT];
+    int lift;                   /* dB the loudspeaker's limit is lifted: audio speaker_limit (issue #58) */
     int vol_shown;             /* which volume the bar is showing */
     long long vol_until;
     long long started;
@@ -318,6 +319,25 @@ static void load_settings(void)
     }
     load_accounts();
     P.dnd = !strcmp(cfg_str("phone", "dnd", "off"), "on");
+    P.lift = phone_lift_of(cfg_str("audio", "speaker_limit", "standard"));
+}
+
+/* the loudspeaker's limit (docs/audiod.md#the-loudspeakers-limit): "standard", or
+ * lifted 3, 6 or 9 dB for a phone on a 5 V supply of 1.5 A or more */
+int phone_lift_of(const char *v)
+{
+    return !strcmp(v, "lift3") ? 3 : !strcmp(v, "lift6") ? 6 : !strcmp(v, "lift9") ? 9 : 0;
+}
+
+/* the setting has changed (the Sound page): tell the audio service */
+void phone_apply_lift(void)
+{
+    int was = P.lift;
+    P.lift = phone_lift_of(cfg_str("audio", "speaker_limit", "standard"));
+    if (P.lift != was) {
+        logmsg("phone: loudspeaker limit lifted %d dB", P.lift);
+        audioc_lift(P.lift);
+    }
 }
 
 void phone_reload_account(void)
@@ -333,11 +353,12 @@ void phone_reload_account(void)
  * nothing is played. */
 void phone_reload_files(void)
 {
-    int was[T48AC_VOL_COUNT];
+    int was[T48AC_VOL_COUNT], lift_was = P.lift;
     memcpy(was, P.vol, sizeof was);
     load_settings();
     for (int i = 1; i < T48AC_VOL_COUNT; i++)
         if (P.vol[i] != was[i]) audioc_volume(i, P.vol[i]);
+    if (P.lift != lift_was) audioc_lift(P.lift);
     update_lamps();
     changed();
 }
@@ -1147,6 +1168,7 @@ void phone_audio_link(int up)
     const struct t48ac_state *s = audioc_state();
     if (up && s) {
         for (int i = 1; i < T48AC_VOL_COUNT; i++) audioc_volume(i, P.vol[i]);
+        audioc_lift(P.lift);
         if (!P.audio_seen && !P.settled && !P.hook_off && s->route != T48AC_ROUTE_NONE && s->route < T48AC_ROUTE_COUNT &&
             (P.st == PH_IDLE || P.st == PH_INCALL || P.st == PH_OUTGOING)) {
             /* the shell has just started and the service is in the middle of something: keep it */
@@ -2547,6 +2569,7 @@ const char *phone_state(const char *key)
         else if (!strcmp(key, "mic")) v = a->mic;
         else if (!strcmp(key, "mic.live")) v = a->mic_live;
         else if (!strcmp(key, "approute")) return a->approute < T48AC_ROUTE_COUNT ? route_names[a->approute] : "?";
+        else if (!strcmp(key, "lift")) v = a->lift;
         else if (!strncmp(key, "vol.", 4)) {
             for (int i = 1; i < T48AC_VOL_COUNT; i++)
                 if (!strcmp(key + 4, vol_keys[i])) v = i == T48AC_VOL_APP ? a->vol_app : a->vol[i];

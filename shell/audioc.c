@@ -81,6 +81,7 @@ void audioc_ring(int on, int ringtone, const char *custom)
 }
 void audioc_key(int ch) { send1(T48AC_KEY, ch); }
 void audioc_approute(int route) { send1(T48AC_APPROUTE, route); }
+void audioc_lift(int db) { send1(T48AC_LIFT, db); }
 /* An app's sound: whether it is in front, and with ring_fd its ring, which
  * travels as a descriptor beside the message. */
 void audioc_app(int what, int ring_fd)

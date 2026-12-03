@@ -34,6 +34,7 @@ struct engine {
 	int app_heard;		/* the last tick played some of it */
 	int appmic;		/* an app's microphone is on (on hook: the APPMIC row) */
 	int approute;		/* NONE, or HANDSET or HEADSET: the app in front is heard there (APPROUTE) */
+	int lift;		/* dB the loudspeaker's limit is lifted: 0, 3, 6 or 9 (LIFT) */
 	int appmic_settle;	/* frames still to send it as silence after the microphone came on */
 	struct dcblock appmic_dc;
 };
@@ -41,6 +42,9 @@ struct engine {
 void engine_init(struct engine *e);
 void engine_set_route(struct engine *e, int route);
 void engine_set_volume(struct engine *e, int which, int level);
+/* Lift the loudspeaker's limit by 0, 3, 6 or 9 dB (anything else is 0): the
+ * limiter's ceiling, and the ringer's and apps' top volume with it */
+void engine_set_lift(struct engine *e, int db);
 void engine_set_mute(struct engine *e, int on);
 void engine_set_tone(struct engine *e, int tone);
 void engine_set_ring(struct engine *e, int on);

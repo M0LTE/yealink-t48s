@@ -97,6 +97,7 @@ For the shell to adopt: [`audiod/include/t48_audio_ctl.h`](../audiod/include/t48
 | APP | `u8`: 0 gone, 1 off the screen, 2 in front; then optional `u8 ring`: 1 when a new app's ring comes as a descriptor beside this message. A ring that fails the checks is refused before the one playing is let go | [An app's sound](#an-apps-sound) |
 | MIC | `u8`: 0 gone, 1 off, 2 on; then optional `u8 ring`, as for APP | [An app's microphone](#an-apps-microphone) |
 | APPROUTE | `u8 route`: 0 none or 2 speaker (the loudspeaker and base microphone, as before), 1 handset, 3 headset | [An app's route](#an-apps-route) |
+| LIFT | `u8 dB`: 0, 3, 6 or 9 | the [loudspeaker's limit](#the-loudspeakers-limit) lifted by that much, for a phone on a big enough supply; 0, as at start, is the limit as measured |
 
 The service sends STATE (route, mute, tone, ring, the ringtone, whether baresip's call stream is up, the volumes, what the hardware can do, where the app is and whether its sound is playing, whether an app's microphone is on and live, the app's route) in answer to HELLO and GET and whenever any of it changes, and ERROR for a message it refuses.
 
@@ -243,6 +244,8 @@ The freeze reported by hand was at -21.2 dBFS (the old ringer at volume 10), low
 **Loudness, at the phone's own base microphone:** the ringer at 15 is 5 dB louder than the old ringer at 7 (the loudest setting known to be safe before); at 14 it matches the old 8; at the default, 13, it is 1 dB louder than the old 7.
 
 **Proved:** a 20-second ring at volume 15, by a real call and with every lamp lit and the screen full, with no freeze, on both kernels ([below](#on-the-phone)).
+
+**Lifting it, per phone (issue #58).** The freezes turned out to be Yealink's 0.6 A adapter: on a bench supply the phone ran the worst case (screen full, every lamp, processor fully busy, ringer at 15) for 60 s, drawing 0.89 A at most. So an owner whose phone is on a 5 V supply of 1.5 A or more can lift the limit 3, 6 or 9 dB: Settings, Sound, Loudspeaker limit on the phone, or the Sound card of the web setup page, both with a warning about the supply. The shell keeps it in the audio settings as `speaker_limit` (`standard`, `lift3`, `lift6`, `lift9`) and sends LIFT at start and whenever it changes. The service raises the limiter's ceiling by that much, and the top of the ringer and app volumes with it, so 15 is on the new limit and every step is still 2 dB; speakerphone calls are only held down by the ceiling, so they gain the same at the top. STATE says the lift in a byte at the end. Standard stays the default, and is what any phone on Yealink's adapter must use: there a lifted limit can freeze it again. Lifted 9 dB the ceiling is 5070 (-16.2 dBFS), above the -17.2 dBFS that froze the phone on that adapter with the screen full and every lamp lit.
 
 **Not solved here:** the budget itself. With the screen full, every lamp lit and the processor busy, the phone has nothing left for any sound, in a call as much as when ringing. That needs the supply measured ([#58](https://github.com/M0LTE/yealink-t48s/issues/58)).
 

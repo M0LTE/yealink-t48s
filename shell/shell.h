@@ -277,6 +277,8 @@ void contacts_tick(long long now);
 const char *contacts_state(const char *key);
 void shell_show_contacts(int on);
 int phone_volume(int which);                 /* T48AC_VOL_* */
+int phone_lift_of(const char *v);            /* audio speaker_limit to dB: standard 0, lift3 3, lift6 6, lift9 9 */
+void phone_apply_lift(void);                 /* the loudspeaker's limit changed in the settings: tell the audio service */
 void phone_set_volume(int which, int level); /* stores it and tells the audio service; plays nothing */
 
 /* ---------- the settings store (config.c): key=value files under opt.config ---------- */
@@ -359,6 +361,7 @@ void audioc_readable(void);
 const struct t48ac_state *audioc_state(void);   /* NULL until the service has said */
 void audioc_route(int route);
 void audioc_approute(int route);            /* T48AC_ROUTE_*: where the app in front is heard, while no call is up */
+void audioc_lift(int db);                   /* the loudspeaker's limit lifted by 0, 3, 6 or 9 dB (LIFT) */
 void audioc_mic(int what, int ring_fd);   /* T48AC_MIC_*, and the ring when the service has not got it */
 void audioc_volume(int which, int level);
 void audioc_mute(int on);

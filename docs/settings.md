@@ -20,7 +20,7 @@ Press **Down** on the idle screen, or touch **Settings**. Everything here can al
 | Do not disturb | on or off, the same as Right on the idle screen ([phone.md](phone.md#do-not-disturb)) | at once |
 | Network | DHCP, or a fixed address, netmask, gateway and DNS server | on leaving the page. If the address is a different one, baresip is started again, as it listens on the address it started with |
 | Date and time | time zone, from a list | at once, in the shell and in apps started afterwards |
-| Sound | ringer, handset, speakerphone and headset levels, 0 to 15 | at once, through the audio service. Nothing is played. The volume keys change the same levels |
+| Sound | ringer, handset, speakerphone and headset levels, 0 to 15; the loudspeaker's limit, Standard or lifted 3, 6 or 9 dB, with a warning that above Standard needs a 5 V supply of 1.5 A or more | at once, through the audio service. Nothing is played. The volume keys change the same levels ([audiod.md](audiod.md#the-loudspeakers-limit)) |
 | Screen | brightness, 1 to 10; the theme, from a small picture of each ([design](design/README.md)) | at once ([shell.md](shell.md#the-backlight)): the screen, the open app and the web setup page change together. The page also says when the screen dims and goes off |
 | Access | SSH on or off, the phone's host key, the keys that can log in, adding a first key; the web setup page on or off | at once ([access.md](access.md), [web.md](web.md)). Both are off until turned on here |
 | Apps | the app manager ([apps.md](apps.md)) | |

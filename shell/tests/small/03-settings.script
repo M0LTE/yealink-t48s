@@ -94,6 +94,18 @@ key soft1
 key soft1
 expectstate settings.value 12
 shot shots/t46s-settings-sound.png
+# the loudspeaker's limit, and its warning, fit the small screen
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Loudspeaker_limit
+key right
+expectstate cfg.audio.speaker_limit lift3
+shot shots/t46s-settings-sound-limit.png
+key left
+expectstate cfg.audio.speaker_limit standard
 key soft4
 # Screen, and the themes
 key down

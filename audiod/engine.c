@@ -156,6 +156,23 @@ void engine_set_appmic(struct engine *e, int on)
 	e->appmic = on;
 }
 
+/* LIFT: the loudspeaker's limit raised by 0, 3, 6 or 9 dB, as a Q8 gain */
+static int lift_q8(int db)
+{
+	return db == 3 ? 362 : db == 6 ? 511 : db == 9 ? 721 : 256;
+}
+
+static int lifted(int x, int db)
+{
+	int32_t v = (int32_t)x * lift_q8(db) >> 8;
+	return v > 32767 ? 32767 : (int)v;
+}
+
+void engine_set_lift(struct engine *e, int db)
+{
+	e->lift = db == 3 || db == 6 || db == 9 ? db : 0;
+}
+
 void engine_set_approute(struct engine *e, int route)
 {
 	if (route != T48AC_ROUTE_HANDSET && route != T48AC_ROUTE_HEADSET)
@@ -193,7 +210,7 @@ void engine_tick(struct engine *e, const int16_t *mic_in, const int16_t *spk_in,
 		 int16_t *mic_out, int16_t *spk_out)
 {
 	int16_t tbuf[FRAME];
-	int vol = e->route ? dsp_vol_q15(e->vol[e->route]) : dsp_alert_q15(e->vol[T48AC_VOL_RINGER]);
+	int vol = e->route ? dsp_vol_q15(e->vol[e->route]) : lifted(dsp_alert_q15(e->vol[T48AC_VOL_RINGER]), e->lift);
 
 	/* What the loudspeaker gets: the call, then the tones on top */
 	if (e->route && spk_in) {
@@ -214,7 +231,7 @@ void engine_tick(struct engine *e, const int16_t *mic_in, const int16_t *spk_in,
 	{
 		int row = engine_hw_row(e);
 		int want = engine_app_held(e) ? 0 :
-			routes[row].amp ? dsp_app_q15(e->vol[T48AC_VOL_APP]) : dsp_vol_q15(e->vol[T48AC_VOL_APP]);
+			routes[row].amp ? lifted(dsp_app_q15(e->vol[T48AC_VOL_APP]), e->lift) : dsp_vol_q15(e->vol[T48AC_VOL_APP]);
 
 		e->app_heard = 0;
 		if (e->app) {
@@ -229,7 +246,7 @@ void engine_tick(struct engine *e, const int16_t *mic_in, const int16_t *spk_in,
 	/* The amplifier can reset the phone (issue #57): call, tones and
 	 * ringer all go through the limiter on their way to it */
 	if (routes[engine_hw_row(e)].amp)
-		dsp_limit(&e->lim, spk_out, FRAME, SPK_LIMIT);
+		dsp_limit(&e->lim, spk_out, FRAME, lifted(SPK_LIMIT, e->lift));
 
 	/* What the call gets: nothing on hook, else the microphone with the
 	 * DC taken off and, on the speakerphone, the echo control applied

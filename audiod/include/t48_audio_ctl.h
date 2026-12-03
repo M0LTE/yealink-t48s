@@ -130,6 +130,14 @@ enum t48ac_type {
 				 * taken over the phone keys (override-phone);
 				 * the shell sets NONE again when it leaves
 				 * the front. */
+	T48AC_LIFT   = 12,	/* u8 dB: 0, 3, 6 or 9. Lifts the loudspeaker's
+				 * limit (SPK_LIMIT) by that much, and with it
+				 * the top of the ringer and app volumes, so 15
+				 * is on the new limit and each step is still
+				 * 2 dB. For a phone on a 5 V supply of 1.5 A or
+				 * more (issue #58): on Yealink's 0.6 A adapter
+				 * a loud sound can freeze the phone (#57).
+				 * 0, as at start, is the limit as measured. */
 
 	/* service to shell */
 	T48AC_STATE  = 0x81,	/* struct t48ac_state; sent in answer to HELLO
@@ -168,6 +176,7 @@ struct t48ac_state {
 					 * microphone (not held, not settling) */
 	unsigned char approute;		/* t48ac_route, as APPROUTE last set it:
 					 * NONE, HANDSET or HEADSET */
+	unsigned char lift;		/* dB the loudspeaker's limit is lifted (LIFT) */
 };
 
 #define T48AC_HW_CAPTURE  1

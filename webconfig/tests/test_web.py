@@ -996,6 +996,17 @@ class Paired(unittest.TestCase):
         self.assertEqual(p.get("screen", "brightness"), "4")
         page = self.b.get("/sound").body
         self.assertIn("name='ringer' min='0' max='15' value='3'", page)
+        # the loudspeaker's limit (issue #58): Standard until set, with the warning about the supply
+        self.assertIn("<option value='standard' selected>Standard</option>", page)
+        self.assertIn("1.5 A or more", page)
+        self.ok("/sound", {"ringer": "3", "handset": "9", "speaker": "12", "headset": "0", "apps": "7", "speaker_limit": "lift6"}, "/sound")
+        self.assertEqual(p.get("audio", "speaker_limit"), "lift6")
+        self.assertIn("<option value='lift6' selected>+6 dB</option>", self.b.get("/sound").body)
+        self.bad("/sound", {"ringer": "3", "handset": "9", "speaker": "12", "headset": "0", "apps": "7", "speaker_limit": "lift12"}, "/sound")
+        self.assertEqual(p.get("audio", "speaker_limit"), "lift6")
+        # a form from before it leaves it as it is
+        self.ok("/sound", {"ringer": "3", "handset": "9", "speaker": "12", "headset": "0", "apps": "7"}, "/sound")
+        self.assertEqual(p.get("audio", "speaker_limit"), "lift6")
 
     def test_41_theme(self):
         p, b = self.p, self.b

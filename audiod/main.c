@@ -256,6 +256,7 @@ static void fill_state(struct t48ac_state *s)
 	s->mic = (unsigned char)mic_told;
 	s->mic_live = (unsigned char)mic_live;
 	s->approute = (unsigned char)eng.approute;
+	s->lift = (unsigned char)eng.lift;
 }
 
 /* A custom ringtone from a file the shell opened: raw 16 kHz mono s16le, up
@@ -356,10 +357,10 @@ static void ctl_read(int i)
 		static const unsigned char need[] = {
 			[T48AC_HELLO] = 2, [T48AC_ROUTE] = 1, [T48AC_VOLUME] = 2, [T48AC_MUTE] = 1,
 			[T48AC_TONE] = 1, [T48AC_RING] = 1, [T48AC_KEY] = 1, [T48AC_GET] = 0,
-			[T48AC_APP] = 1, [T48AC_MIC] = 1, [T48AC_APPROUTE] = 1,
+			[T48AC_APP] = 1, [T48AC_MIC] = 1, [T48AC_APPROUTE] = 1, [T48AC_LIFT] = 1,
 		};
 
-		if (type < T48AC_HELLO || type > T48AC_APPROUTE)
+		if (type < T48AC_HELLO || type > T48AC_LIFT)
 			continue;	/* unknown: skipped, as the protocol says */
 		if (len < need[type]) {
 			ctl_error(i, type, T48AC_ERR_LENGTH);
@@ -505,6 +506,15 @@ static void ctl_read(int i)
 				say("app route %s", p[0] == T48AC_ROUTE_HANDSET || p[0] == T48AC_ROUTE_HEADSET ? routes[p[0]].name : "speaker");
 			engine_set_approute(&eng, p[0]);
 			approute_owner = i;
+			break;
+		case T48AC_LIFT:
+			if (p[0] != 0 && p[0] != 3 && p[0] != 6 && p[0] != 9) {
+				ctl_error(i, type, T48AC_ERR_VALUE);
+				break;
+			}
+			if (p[0] != eng.lift)
+				say("loudspeaker limit lifted %u dB", p[0]);
+			engine_set_lift(&eng, p[0]);
 			break;
 		}
 	}
