@@ -1,0 +1,10 @@
+{
+  "id": "ownvolume",
+  "name": "Own volume",
+  "version": "0.1.0",
+  "description": "Holds its own volume and gets the volume keys (a test)",
+  "api": 10,
+  "exec": "ownvolume",
+  "category": "Tools",
+  "permissions": ["audio-out"]
+}

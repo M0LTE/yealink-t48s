@@ -18,6 +18,10 @@ cd "$O"
 rm -rf simdata
 ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
     --audio "$RUN/ctl.sock" --script ../tests/sound/sound.script 2>sim.log || { cat sim.log "$RUN/audiod.log"; exit 1; }
+echo "== tests/sound/volume.script (with t48-audiod)"
+rm -rf simdata
+./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
+    --audio "$RUN/ctl.sock" --script ../tests/sound/volume.script 2>sim-volume.log || { cat sim-volume.log "$RUN/audiod.log"; exit 1; }
 kill $PID; wait $PID 2>/dev/null || true
 cat "$RUN/audiod.log"
 python3 - "$RUN/spk.wav" <<'PY'

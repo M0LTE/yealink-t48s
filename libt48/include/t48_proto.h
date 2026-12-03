@@ -25,8 +25,11 @@
  * MESSAGE as KEY), ROUTE, and incoming calls shown by the app (CALLS, CALL,
  * CALL_DO), for an app with the "override-phone" permission.
  * 8 added serial ports (PORT, PORT_OPEN, PORT_OPENED, an open port passed over the
- * socket), for an app with the "serial" permission. */
-#define T48_API_LEVEL 9
+ * socket), for an app with the "serial" permission.
+ * 9 added modules, which only the manifest and the environment describe.
+ * 10 added the app's own volume: VOLUME, and VOLUP and VOLDOWN as KEY to an app
+ * that has sent it. An older shell skips VOLUME and keeps the volume keys. */
+#define T48_API_LEVEL 10
 #define T48_API_MODULES 9   /* the level a module needs ("module_of" in its manifest): older shells refuse it */
 
 /* The shell starts the app with these in its environment. */
@@ -77,6 +80,7 @@ struct t48_msg_hdr {
 #define T48_MSG_CALLS 0x8a         /* level 7: struct t48_msg_calls: the app shows incoming calls itself, or not */
 #define T48_MSG_CALL_DO 0x8b       /* level 7: struct t48_msg_call_do: answer or reject the ringing call, ring or not */
 #define T48_MSG_PORT_OPEN 0x8c     /* level 8: struct t48_msg_port_open: give me this serial port */
+#define T48_MSG_VOLUME 0x8d        /* level 10: struct t48_msg_volume: play my sound at this volume */
 
 #define T48_FORMAT_XRGB8888 0  /* one 32-bit word per pixel, 0x00RRGGBB */
 
@@ -360,9 +364,10 @@ struct t48_msg_mic {
  * the "override-phone" permission. While it is in front, lifting the handset
  * and the Speaker, Headset, Mute, Hold, Transfer, Redial and Message keys come
  * to it as KEY (T48_KEY_HOOK and on, below) instead of starting a call; Home
- * and the volume keys stay the shell's. HOOK's press is the handset lifted and
- * its release the handset put down; after START and RESUME a lifted handset
- * is sent as a press. PAUSE means every phone key is up.
+ * stays the shell's, and the volume keys do unless it holds its own volume
+ * (VOLUME, level 10). HOOK's press is the handset lifted and its release the
+ * handset put down; after START and RESUME a lifted handset is sent as a
+ * press. PAUSE means every phone key is up.
  *
  * A call that comes in while it is in front does not pause it. An app that
  * has sent CALLS 1 is sent CALL (ringing, with who) and decides: CALL_DO
@@ -411,6 +416,21 @@ struct t48_msg_call_do {
     uint8_t pad[2];
 };
 
+/* The volume (level 10). An app may hold its own volume. Once it has sent
+ * VOLUME, how loud its sound is played, 0 (silent) to 15 (a full-scale sample
+ * on the loudspeaker's limit), the shell applies that level while the app is
+ * in front, and sends it the volume keys as KEY (T48_KEY_VOLUP,
+ * T48_KEY_VOLDOWN) instead of changing the owner's Apps volume. The app keeps
+ * the level itself, sends VOLUME again when it changes, and shows it: the shell
+ * shows nothing. Until it sends VOLUME, and for an app below level 10, the
+ * shell keeps the volume keys and its sound plays at the owner's Apps volume. */
+#define T48_VOLUME_MAX 15
+
+struct t48_msg_volume {
+    uint8_t level;        /* 0 to T48_VOLUME_MAX */
+    uint8_t pad[3];
+};
+
 struct t48_msg_rect {
     uint16_t x, y, w, h;
 };
@@ -436,6 +456,8 @@ struct t48_msg_rect {
 #define T48_KEY_TRANSFER 0x125 /* level 7, "override-phone": the Transfer key */
 #define T48_KEY_REDIAL 0x126   /* level 7, "override-phone": the Redial key */
 #define T48_KEY_MESSAGE 0x127  /* level 7, "override-phone": the Message key */
+#define T48_KEY_VOLUP 0x130    /* level 10: the volume keys, to an app that has sent VOLUME */
+#define T48_KEY_VOLDOWN 0x131
 
 #define T48_TOUCH_UP 0
 #define T48_TOUCH_DOWN 1

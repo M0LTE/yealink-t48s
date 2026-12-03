@@ -66,6 +66,7 @@ static struct {
     int route;                /* T48_ROUTE_* it asked for */
     int route_told;           /* what the audio service was last told: T48AC_ROUTE_*, -1: nothing since it (re)connected */
     int calls;                /* it shows incoming calls itself (CALLS 1) */
+    int volume;               /* level 10: its own volume (VOLUME), -1: it has not sent one, and the owner's Apps volume applies */
     int serial;               /* 1: it may have serial ports (level 8, the "serial" permission); 2: it asked without, and the log says so */
     long long ports_next;     /* ms: the next look for serial ports; 0: not looking (no permission, or below level 8) */
     uint32_t *flip_map;       /* the flip buffers, where the shell copies them; NULL: the screen shows them itself */
@@ -78,7 +79,8 @@ static struct {
     unsigned flip_frame;
     unsigned char rx[1024];
     size_t rx_n;
-} app = {.sock = -1, .sound_fd = -1, .mic_fd = -1};
+} app = {.sock = -1, .sound_fd = -1, .mic_fd = -1, .volume = -1};
+static int volume_told = -1;   /* the Apps volume the audio service was last given from here, -1: none */
 
 static char errbuf[200];
 
@@ -176,6 +178,7 @@ static void sound_sync(void)
 
 void app_sound_link(void)
 {
+    volume_told = -1;
     app.sound_told = -1;
     sound_sync();
     app.route_told = -1;
@@ -193,12 +196,38 @@ int app_phone_keys(void)
     return app.state == APP_RUNNING && app.phone == 1 && app.api >= 7;
 }
 
+/* ---------- the volume (level 10) ---------- */
+
+/* Does the app hold its own volume now: it has sent VOLUME, and is in front */
+int app_volume_keys(void)
+{
+    return app.state == APP_RUNNING && app.api >= 10 && app.volume >= 0;
+}
+
+/* The level the audio service plays app sound at: the app's own while it holds
+ * one, else the owner's Apps volume (shared). audioc_volume asks this. */
+int app_volume_for(int shared)
+{
+    return app_volume_keys() ? app.volume : shared;
+}
+
+/* Give the audio service the level that applies now, when that has changed:
+ * the app came to the front or left it, or sent VOLUME */
+static void volume_sync(void)
+{
+    int shared = phone_volume(T48AC_VOL_APP), want = app_volume_for(shared);
+    if (want == volume_told || !audioc_connected()) return;
+    audioc_volume(T48AC_VOL_APP, shared);
+    volume_told = want;
+}
+
 /* Tell the audio service where the app in front is heard (APPROUTE): what it
  * asked for while it has the phone keys, else the loudspeaker. Only when that
  * changes. Losing the keys forgets the route: the app was told every key is
  * up, and asks again when it is back. */
 static void route_sync(void)
 {
+    volume_sync();   /* the same moments: the volume follows the app's state too */
     if (!app_phone_keys()) {
         phone_app_lost();   /* a call it was showing becomes the phone's */
         app.route = T48_ROUTE_SPEAKER;
@@ -549,6 +578,7 @@ int app_launch(const struct manifest *m)
     app.lamps = manifest_may(m, "lamps");
     app.phone = manifest_may(m, "override-phone");
     app.route_told = -1;
+    app.volume = -1;
     app.mic_fd = mic_fd;       /* ours stays open too */
     app.mic_told = -1;
     app.serial = manifest_may(m, "serial");
@@ -783,6 +813,13 @@ void app_readable(void)
             struct t48_msg_call_do md;
             memcpy(&md, p, sizeof md);
             if (app_takes_calls()) phone_app_call(md.act, md.route);
+        } else if (h.type == T48_MSG_VOLUME && h.len >= sizeof(struct t48_msg_volume) && app.api >= 10) {
+            struct t48_msg_volume mv;
+            memcpy(&mv, p, sizeof mv);
+            int v = mv.level > T48_VOLUME_MAX ? T48_VOLUME_MAX : mv.level;
+            if (app.volume < 0) logmsg("app %s holds its own volume", app.id);
+            app.volume = v;
+            volume_sync();
         } else if (h.type == T48_MSG_PORT_OPEN && h.len >= sizeof(struct t48_msg_port_open)) {
             struct t48_msg_port_open o;
             memcpy(&o, p, sizeof o);
@@ -888,5 +925,7 @@ void app_reaped(pid_t pid, int status)
     app.sock = -1;
     app.sound_fd = -1;
     app.mic_fd = -1;
+    app.volume = -1;
+    volume_sync();   /* back to the owner's Apps volume */
     shell_app_gone(name, reason);
 }

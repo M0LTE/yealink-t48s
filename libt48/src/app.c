@@ -283,6 +283,15 @@ int t48_has_touch(void) { return (hello_flags & T48_HELLO_TOUCH) != 0; }
 int t48_has_softkeys(void) { return (hello_flags & T48_HELLO_SOFTKEYS) != 0; }
 int t48_phone_keys(void) { return shell_api >= 7 && (hello_flags & T48_HELLO_PHONE) != 0; }
 
+/* the volume (level 10): from now on the app holds its own, and gets the volume keys */
+void t48_sound_volume(int level)
+{
+    struct t48_msg_volume v = {(uint8_t)(level < 0 ? 0 : level > T48_VOLUME_MAX ? T48_VOLUME_MAX : level), {0}};
+    if (shell_api >= 10) send_msg(T48_MSG_VOLUME, &v, sizeof v);
+}
+
+int t48_volume_own(void) { return shell_api >= 10; }
+
 void t48_audio_route(int route)
 {
     struct t48_msg_route r = {(uint8_t)route, {0}};
