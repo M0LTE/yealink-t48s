@@ -995,6 +995,16 @@ static void page_sound(struct req *r)
     level("Speaker", "speaker", val("audio", "speaker", "10"), 0, 15, NULL);
     level("Headset", "headset", val("audio", "headset", "10"), 0, 15, NULL);
     level("Apps", "apps", val("audio", "apps", "12"), 0, 15, NULL);
+    /* the loudspeaker's limit (docs/audiod.md#the-loudspeakers-limit, issue #58) */
+    {
+        static const char *const lv[] = {"standard", "lift3", "lift6", "lift9"};
+        static const char *const lt[] = {"Standard", "+3 dB", "+6 dB", "+9 dB"};
+        const char *cur = val("audio", "speaker_limit", "standard");
+        H("<label class='field'><span>Loudspeaker limit</span><select name='speaker_limit'>");
+        for (int i = 0; i < 4; i++) H("<option value='%s'%r>%s</option>", lv[i], !strcmp(cur, lv[i]) ? " selected" : "", lt[i]);
+        H("</select><small>How loud the loudspeaker may go: the ringer, the speakerphone and apps. Standard is safe on any supply.</small></label>");
+        H("<p class='note warn'>Above Standard only with a 5 V power supply of 1.5 A or more. On Yealink's own 0.6 A adapter a loud sound can freeze the phone until it restarts.</p>");
+    }
     H("<div class='actions'><button class='primary' type='submit'>Save</button></div></form></div>");
     H("<div class='card'><h2>Screen</h2>");
     form_begin(r, "/screen", NULL);
@@ -1037,7 +1047,15 @@ static void post_sound(struct req *r)
     int n = line(r, "apps", b, sizeof b) && b[0] ? 5 : 4;
     for (int i = 0; i < n; i++)
         if ((v[i] = whole(r, keys[i], 0, 15)) < 0) { flash(r, 1, "Not saved: levels are 0 to 15."); redirect(r, "/sound"); return; }
+    char lim[16] = "";
+    /* the loudspeaker's limit came later still: a form without it leaves it as it is */
+    if (line(r, "speaker_limit", lim, sizeof lim) && lim[0] && strcmp(lim, "standard") && strcmp(lim, "lift3") && strcmp(lim, "lift6") && strcmp(lim, "lift9")) {
+        flash(r, 1, "Not saved: no such loudspeaker limit.");
+        redirect(r, "/sound");
+        return;
+    }
     for (int i = 0; i < n; i++) { snprintf(b, sizeof b, "%ld", v[i]); cfg_set("audio", keys[i], b); }
+    if (lim[0]) cfg_set("audio", "speaker_limit", lim);
     flash(r, 0, "Sound saved.");
     redirect(r, "/sound");
 }

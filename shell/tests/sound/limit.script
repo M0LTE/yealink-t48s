@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The loudspeaker's limit (docs/audiod.md#the-loudspeakers-limit, issue #58): a choice on the
+# Sound page, with a warning about the power supply, told to the audio service at once
+# (sound-test.sh starts it), and the same when the web page or t48-config changes it.
+waitstate audio up 3000
+waitstate audio.lift 0 500
+expect idle
+touch 700 420
+expect settings
+key down
+key down
+key down
+key down
+expectstate settings.row Sound
+key ok
+expectstate settings.page sound
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Loudspeaker_limit
+expectstate settings.value standard
+key right
+expectstate cfg.audio.speaker_limit lift3
+waitstate audio.lift 3 500
+key right
+key right
+expectstate cfg.audio.speaker_limit lift9
+waitstate audio.lift 9 500
+shot shots/settings-sound-limit.png
+key left
+expectstate cfg.audio.speaker_limit lift6
+waitstate audio.lift 6 500
+key x
+key x
+expect idle
+# from elsewhere (the web page writes the same file): read again, and told
+run ./t48-config --config simdata/config set audio speaker_limit standard
+waitstate audio.lift 0 3000
+run ./t48-config --config simdata/config set audio speaker_limit lift3
+waitstate audio.lift 3 3000

@@ -1118,6 +1118,12 @@ static void build_sound(void)
         r->level = phone_volume(order[i]);
         r->level_max = T48AC_VOL_MAX;
     }
+    /* the loudspeaker's limit (issue #58): only with a big enough supply */
+    add_stored(R_CHOICE, "Loudspeaker limit", "audio", "speaker_limit", "standard", 0)->choices = "standard|lift3|lift6|lift9";
+    snprintf(add(R_NOTE, "")->value, sizeof rows[0].value,
+             phone_lift_of(cfg_str("audio", "speaker_limit", "standard"))
+                 ? "Lifted: only with a 5 V supply of 1.5 A or more. On Yealink's 0.6 A adapter the phone can freeze"
+                 : "Above Standard needs a 5 V supply of 1.5 A or more, not Yealink's 0.6 A adapter");
     if (!audioc_connected()) add_info("Audio service", "Not running");
 }
 
@@ -1686,6 +1692,14 @@ static void rebuild(void)
     /* and it stays in view above the first row of its group */
     if (stack[depth].top == stack[depth].sel && stack[depth].top > 0 && rows[stack[depth].top - 1].kind == R_HEAD) stack[depth].top--;
     if (stack[depth].sel >= stack[depth].top + VISIBLE) stack[depth].top = stack[depth].sel - VISIBLE + 1;
+    /* words under the last row that can be chosen come into view with it: they cannot be
+     * chosen themselves, and without touch there is no other way to reach them */
+    int end = stack[depth].sel;
+    while (end + 1 < nrows && (rows[end + 1].kind == R_NOTE || rows[end + 1].kind == R_INFO)) end++;
+    if (end + 1 == nrows && end >= stack[depth].top + VISIBLE) {
+        stack[depth].top = end - VISIBLE + 1;
+        if (stack[depth].top > stack[depth].sel) stack[depth].top = stack[depth].sel;
+    }
     if (stack[depth].top + VISIBLE > nrows) stack[depth].top = nrows > VISIBLE ? nrows - VISIBLE : 0;
 }
 
@@ -1793,6 +1807,8 @@ static void store_value(const struct row *r, const char *value)
     }
     /* read by t48-sip when baresip starts */
     if (!strcmp(r->file, "phone") && !strcmp(r->key, "block_direct")) snprintf(dirty, sizeof dirty, "sip");
+    /* told to the audio service at once */
+    if (!strcmp(r->file, "audio") && !strcmp(r->key, "speaker_limit")) phone_apply_lift();
     mark_dirty(r->file);
 }
 
@@ -2440,6 +2456,7 @@ static const char *choice_text(const char *v)
                                              {"standard", "Standard"}, {"long", "Long"}, {"chime", "Chime"}, {"pulse", "Pulse"},
                                              {"custom", "Custom"}, {"off", "Off"}, {"on", "On"}, {"required", "Required"},
                                              {"optional", "Optional"}, {"compulsory", "Compulsory"}, {"dtls", "DTLS-SRTP"},
+                                             {"lift3", "+3 dB"}, {"lift6", "+6 dB"}, {"lift9", "+9 dB"},
                                              {"300", "5 min"}, {"600", "10 min"}, {"1800", "30 min"}, {"3600", "1 h"}};
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
         if (!strcmp(v, map[i][0])) return map[i][1];

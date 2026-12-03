@@ -22,6 +22,10 @@ echo "== tests/sound/volume.script (with t48-audiod)"
 rm -rf simdata
 ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
     --audio "$RUN/ctl.sock" --script ../tests/sound/volume.script 2>sim-volume.log || { cat sim-volume.log "$RUN/audiod.log"; exit 1; }
+echo "== tests/sound/limit.script (with t48-audiod)"
+rm -rf simdata
+./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state \
+    --audio "$RUN/ctl.sock" --script ../tests/sound/limit.script 2>sim-limit.log || { cat sim-limit.log "$RUN/audiod.log"; exit 1; }
 kill $PID; wait $PID 2>/dev/null || true
 cat "$RUN/audiod.log"
 python3 - "$RUN/spk.wav" <<'PY'

@@ -250,6 +250,35 @@ int main(void)
 	run(&e, 1);
 	CHECK(peak(spk_out, N) <= SPK_LIMIT);
 	engine_set_tone(&e, T48AC_TONE_OFF);
+	/* LIFT (a phone on a big enough supply, issue #58): the ceiling goes up
+	 * by 3, 6 or 9 dB and no further; anything else is no lift */
+	{
+		static const int db[] = {3, 6, 9, 5};
+		static const double want[] = {1.413, 1.995, 2.818, 1.0};
+		for (k = 0; k < 4; k++) {
+			engine_set_lift(&e, db[k]);
+			run(&e, 1);
+			run(&e, 1);
+			CHECK(peak(spk_out, N) <= SPK_LIMIT * want[k] + 2 && peak(spk_out, N) > SPK_LIMIT * want[k] * 0.97);
+			CHECK(tone_amp(spk_out + N / 2, N / 2, 2100) < SPK_LIMIT / 100);
+		}
+		/* on hook, the ringer at 15 is on the lifted limit, 6 dB up */
+		engine_set_lift(&e, 6);
+		engine_set_route(&e, T48AC_ROUTE_NONE);
+		engine_set_volume(&e, T48AC_VOL_RINGER, 15);
+		engine_set_ring(&e, 1);
+		run(&e, 1);
+		CHECK_RANGE(tone_amp(spk_out + 816, 256, 1000), SPK_LIMIT * 1.995 * 0.97, SPK_LIMIT * 1.995 + 2);
+		engine_set_ring(&e, 0);
+		engine_set_lift(&e, 0);
+		routes[T48AC_ROUTE_SPEAKER].echo = ECHO_NONE;	/* as above */
+		engine_set_route(&e, T48AC_ROUTE_SPEAKER);
+		routes[T48AC_ROUTE_SPEAKER].echo = ECHO_SWITCH;
+		sine_fill(spk, N, 700, 32767, 0);
+		run(&e, 1);
+		run(&e, 1);
+		CHECK(peak(spk_out, N) <= SPK_LIMIT);
+	}
 	/* a quiet call is left alone */
 	sine_fill(spk, N, 700, 1500, 0);
 	run(&e, 1);
