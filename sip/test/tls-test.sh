@@ -159,7 +159,7 @@ call() {
     i=0
     until registered alice && registered bob; do i=$((i + 1)); [ $i -lt 40 ] || break; sleep 0.5; done
     if PYTHONPATH="$SIP/test" python3 "$SIP/test/srtp_call.py" $W "$4"; then pass "$1"; else fail "$1"; fi
-    grep -h "SRTP is Enabled\|verified SHA-256\|No common" $W/alice/log $W/bob/log | sed 's/.*\(srtp\|dtls_srtp\|call\): /\1: /' | sort -u | head -3 | sed 's/^/  log: /'
+    grep -h "SRTP is Enabled\|t48e2e: .*\(end to end\|post-quantum\)\|No common" $W/alice/log $W/bob/log | sed 's/.*\(srtp\|t48e2e\|call\): /\1: /' | sort -u | head -3 | sed 's/^/  log: /'
     stop
     mv $W/alice/log $W/$1-alice.log; mv $W/bob/log $W/$1-bob.log
 }

@@ -840,7 +840,8 @@ class Paired(unittest.TestCase):
         self.ok("/accounts/remove", {"n": "3", "sure": "yes"}, "/accounts")
 
     def test_15_quantum_safe_only(self):
-        # Quantum-safe only, under the account's Advanced: off by default and not written (docs/sip.md#quantum-safe)
+        # Quantum-safe only, under the account's Advanced: off by default and not written; its levels, each
+        # with the one before (docs/sip.md#quantum-safe, docs/e2e.md)
         b, p = self.b, self.p
         base = {"n": "3", "user": "4004", "domain": "pbx.example.org", "transport": "tls", "enabled": "on"}
         adv = dict(base, adv="1", register_seconds="", dtmf="rfc2833", codec_order="opus,g722,pcmu,pcma",
@@ -848,23 +849,29 @@ class Paired(unittest.TestCase):
         self.ok("/accounts/save", adv, "/accounts")
         self.assertIsNone(p.get("sip3", "quantum_safe_only"))
         page = b.get("/accounts").body
-        self.assertIn("<input type='checkbox' name='quantum_safe_only' value='on'> Quantum-safe only</label>", page)
+        self.assertIn("<span>Quantum-safe only</span><select name='quantum_safe_only'><option value='off' selected>Off</option>"
+                      "<option value='on'>To server</option><option value='e2e'>End to end</option>"
+                      "<option value='verified'>Verified</option></select>", page)
         self.assertNotIn("<details class='sub' open>", page)
-        self.ok("/accounts/save", dict(adv, quantum_safe_only="on"), "/accounts")
-        self.assertEqual(p.get("sip3", "quantum_safe_only"), "on")
-        page = b.get("/accounts").body
-        self.assertIn("name='quantum_safe_only' value='on' checked> Quantum-safe only", page)
-        self.assertIn("<details class='sub' open><summary>Advanced</summary>", page)
-        # a form without the Advanced part leaves it alone; one with it and the box clear turns it off
+        for v, shown in (("on", "To server"), ("e2e", "End to end"), ("verified", "Verified")):
+            self.ok("/accounts/save", dict(adv, quantum_safe_only=v), "/accounts")
+            self.assertEqual(p.get("sip3", "quantum_safe_only"), v)
+            page = b.get("/accounts").body
+            self.assertIn("<option value='%s' selected>%s</option>" % (v, shown), page)
+            self.assertIn("<details class='sub' open><summary>Advanced</summary>", page)
+        # a form without the Advanced part leaves it alone; one with it set to Off turns it off
         self.ok("/accounts/save", base, "/accounts")
-        self.assertEqual(p.get("sip3", "quantum_safe_only"), "on")
-        self.ok("/accounts/save", adv, "/accounts")
+        self.assertEqual(p.get("sip3", "quantum_safe_only"), "verified")
+        self.ok("/accounts/save", dict(adv, quantum_safe_only="off"), "/accounts")
         self.assertIsNone(p.get("sip3", "quantum_safe_only"))
-        # the phone's own switch, written there, is what the page shows
-        p.set("sip3", "quantum_safe_only", "on")
-        self.assertIn("value='on' checked> Quantum-safe only", b.get("/accounts").body)
+        # a value the page does not know is not written
+        self.ok("/accounts/save", dict(adv, quantum_safe_only="always"), "/accounts")
+        self.assertIsNone(p.get("sip3", "quantum_safe_only"))
+        # the phone's own choice, written there, is what the page shows
+        p.set("sip3", "quantum_safe_only", "e2e")
+        self.assertIn("<option value='e2e' selected>End to end</option>", b.get("/accounts").body)
         p.set("sip3", "quantum_safe_only", "off")
-        self.assertIn("value='on'> Quantum-safe only", b.get("/accounts").body)
+        self.assertIn("<option value='off' selected>Off</option>", b.get("/accounts").body)
         self.ok("/accounts/remove", {"n": "3", "sure": "yes"}, "/accounts")
 
     def test_17_account_names(self):

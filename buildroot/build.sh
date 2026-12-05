@@ -21,6 +21,20 @@ if [ ! -d "$BR" ]; then
     echo "$BR_SHA256  $TARBALL" | sha256sum -c -
     tar -C "$WORK" -xf "$TARBALL"
 fi
+# OpenSSL 4.1 rather than the release's 3.6, for DTLS 1.3 (end-to-end
+# calls, docs/e2e.md). The release's package and its patches build it
+# unchanged; only the version and the checksum differ. OpenSSL 4 has no
+# c_rehash script, so the CA list is hashed with "openssl rehash".
+OSSL_VERSION=4.1.0
+OSSL_SHA256=50c17baf54cb008f6ce42d50deb4b28050a1aad711636cabd4b241c7e90cc2fd
+sed -i "s/^LIBOPENSSL_VERSION = .*/LIBOPENSSL_VERSION = $OSSL_VERSION/" "$BR/package/libopenssl/libopenssl.mk"
+sed -i "s/^sha256 .* openssl-.*\.tar\.gz\$/sha256  $OSSL_SHA256  openssl-$OSSL_VERSION.tar.gz/" \
+    "$BR/package/libopenssl/libopenssl.hash"
+sed -i 's|$(HOST_DIR)/bin/c_rehash |$(HOST_DIR)/bin/openssl rehash |' "$BR/package/ca-certificates/ca-certificates.mk"
+grep -q 'openssl rehash' "$BR/package/ca-certificates/ca-certificates.mk" &&
+    grep -q "^LIBOPENSSL_VERSION = $OSSL_VERSION\$" "$BR/package/libopenssl/libopenssl.mk" &&
+    grep -q "$OSSL_SHA256  openssl-$OSSL_VERSION" "$BR/package/libopenssl/libopenssl.hash" ||
+    { echo "could not set OpenSSL $OSSL_VERSION in $BR/package/libopenssl" >&2; exit 1; }
 OUT="$WORK/output"
 make -C "$BR" O="$OUT" BR2_EXTERNAL="$EXT" t48s_defconfig >/dev/null
 # T48S_BR_FRAGMENT: a file of options laid over the defconfig (configs/kernel6.fragment)

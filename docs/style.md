@@ -54,7 +54,10 @@ One voice for the phone's screen ([`shell/`](../shell), [`libt48/`](../libt48)) 
 | DTMF modes | RFC 2833, In-band, SIP INFO | RFC2833, Inband, SIP-Info |
 | SRTP settings | Off, Optional, Compulsory, DTLS-SRTP | Disabled, Mandatory, Opportunistic |
 | A call whose audio is SRTP, keys not sent in clear | Encrypted | Secure, SRTP, a padlock |
-| TLS with a post-quantum key exchange and SDES-SRTP, on the phone's leg | Quantum-safe to server (a call); quantum-safe, not quantum-safe (an account) | PQ, post-quantum secure, quantum-proof, end to end |
+| TLS with a post-quantum key exchange and SDES-SRTP, on the phone's leg | Quantum-safe to server (a call); to server, not quantum-safe (an account); Registered, To server (its status) | PQ, post-quantum secure, quantum-proof, end to end |
+| DTLS 1.3 with ML-KEM to the far end ([e2e.md](e2e.md)) | End to end, not verified; End to end, verified (a call); end to end, verified (an account); Registered, End to end and Registered, Verified (its status) | Secure, private, nobody can listen, E2EE |
+| Quantum-safe only's levels | Off, To server, End to end, Verified | On, Strict, Paranoid |
+| The short string both people read out | Code; Confirm; Key changed: compare the code; Code check failed: possible eavesdropper | SAS, PIN, fingerprint, Verify |
 | Root certificates added for TLS | Certificates; Add certificate | CA, trusted roots, custom CAs |
 | The settings file download | Backup; Download, Restore | Save the settings to a file, Put a saved file back |
 

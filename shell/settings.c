@@ -1024,7 +1024,8 @@ static void build_sip(const char *arg)
     snprintf(acc, sizeof acc, "pq.%d", n);
     const char *pq = phone_state(acc);   /* docs/sip.md#quantum-safe */
     add_info("Status", !strcmp(pq, "bad") ? "Not quantum-safe" : !strcmp(phone_state("sip"), "up") ? (!strcmp(reg, "ok") ?
-             (!strcmp(pq, "yes") ? "Registered, quantum-safe" : "Registered") : !strcmp(reg, "fail") ? "Not registered" :
+             (!strcmp(pq, "yes") ? "Registered, To server" : !strcmp(pq, "e2e") ? "Registered, End to end" :
+              !strcmp(pq, "verified") ? "Registered, Verified" : "Registered") : !strcmp(reg, "fail") ? "Not registered" :
              !strcmp(reg, "trying") ? "Registering" : "Off") : "No service");
     if (cfg_str(f, "user", "")[0] || cfg_str(f, "domain", "")[0])
         snprintf(add_action("Remove account", A_ACCOUNT_REMOVE, "")->def, sizeof rows[0].def, "%s", f);
@@ -1053,8 +1054,10 @@ static void build_sipadv(const char *arg)
     r->choices = !strcmp(r->value, "required") ? "off|on|required" : "off|on";
     /* media encryption (issue #78, docs/sip.md#srtp) */
     add_stored(R_CHOICE, "SRTP", f, "srtp", "off", 0)->choices = "off|optional|compulsory|dtls";
-    /* only calls quantum-safe to the server: TLS, a post-quantum key exchange, SRTP Compulsory (docs/sip.md#quantum-safe) */
-    add_stored(R_TOGGLE, "Quantum-safe only", f, "quantum_safe_only", "off", 0);
+    /* only quantum-safe calls, each level with the one before (docs/sip.md#quantum-safe, docs/e2e.md): to the
+     * server (TLS, a post-quantum key exchange, SRTP Compulsory), end to end (DTLS-SRTP over DTLS 1.3 with
+     * ML-KEM), and verified (the far end's code confirmed or its key remembered) */
+    add_stored(R_CHOICE, "Quantum-safe only", f, "quantum_safe_only", "off", 0)->choices = "off|on|e2e|verified";
 }
 
 /* the codecs an account offers, in order: each a switch, moved with Up and Down */
@@ -2452,6 +2455,18 @@ static void two_lines_centred(int cx, int y, int w, const t48_font *f, uint32_t 
     t48_text_centre(&ui, cx, y + f->height + 2, f, c, text + cut + 1);
 }
 
+static const char *choice_text(const char *v);
+
+/* a choice whose words are its own: Quantum-safe only's levels */
+static const char *choice_text_for(const struct row *r)
+{
+    static const char *const qs[][2] = {{"off", "Off"}, {"on", "To server"}, {"e2e", "End to end"}, {"verified", "Verified"}};
+    if (!strcmp(r->key, "quantum_safe_only"))
+        for (unsigned i = 0; i < sizeof qs / sizeof qs[0]; i++)
+            if (!strcmp(r->value, qs[i][0])) return qs[i][1];
+    return choice_text(r->value);
+}
+
 /* a stored choice as it is shown: the files keep "dhcp", the screen says DHCP */
 static const char *choice_text(const char *v)
 {
@@ -2539,7 +2554,7 @@ static void draw_row(const struct row *r, int x, int y, int w, int selected)
     if (lw > room * 2 / 3 && r->value[0]) lw = room * 2 / 3;
     t48_text_fit(&ui, x + pad, ty, lw + 2, f, r->kind == R_INFO && !selected ? ink.dim : text, r->label);
     char secs[220];
-    const char *shown = r->kind == R_CHOICE ? choice_text(r->value) : r->value;
+    const char *shown = r->kind == R_CHOICE ? choice_text_for(r) : r->value;
     if (r->flags & F_SECONDS) { snprintf(secs, sizeof secs, "%s s", r->value); shown = secs; }
     int vw = r->value[0] ? t48_text_width(f, shown) : 0;
     if (r->sub[0]) {

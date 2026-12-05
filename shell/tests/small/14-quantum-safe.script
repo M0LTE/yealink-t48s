@@ -7,7 +7,7 @@ wait 1500
 waitstate reg ok 3000
 run sh -c "echo tls X25519MLKEM768 > simdata/sip.sock.cmd"
 waitstate pq.1 yes 3000
-expectstate acct.line example.org:_quantum-safe
+expectstate acct.line example.org:_to_server
 wait 200
 shot shots/t46s-idle-quantum-safe.png
 key 1
@@ -62,8 +62,9 @@ key down
 key down
 key down
 expectstate settings.row Quantum-safe_only
-expectstate soft1 Turn_on
+expectstate soft1 Change
 key soft1
+expectstate settings.value on
 expectstate cfg.sip.quantum_safe_only on
 wait 200
 shot shots/t46s-settings-account-quantum-safe.png

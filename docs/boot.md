@@ -54,6 +54,7 @@ On an installed phone it is also where a start ends when neither slot starts, or
 | `watchdog` | `t48-watchdog` | nothing |
 | `usbmount` | `t48-usbmount watch`: USB sticks read-only on `/run/media` for apps ([app-protocol.md](app-protocol.md#what-an-app-is-given)) | nothing |
 | `link` | `t48-linkd`: when the Ethernet cable comes back, a new DHCP lease at once ([sip.md](sip.md#registration-back-off)) | nothing |
+| `seed` | `seedrng`, after 15 minutes up and every six hours: a random seed for the next boot that carries what the phone gathered while it ran ([e2e.md](e2e.md#randomness)) | `/data` in flash, 15 minutes up |
 | `update-check` | `t48-update daily`: the daily check for firmware and app updates, which installs nothing ([install.md](install.md#the-daily-check)) | the clock, and three minutes after the start |
 
 ```

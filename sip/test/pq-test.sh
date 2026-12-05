@@ -24,7 +24,7 @@
 #      account on a connection another account opened for another name is
 #      still held to it
 #   3. TLS 1.2 only; secp384r1 only (a retry, classic); SecP256r1MLKEM768
-#      only (not offered by the phone: no connection)
+#      only (a retry, post-quantum, with OpenSSL 4.1)
 #   4. quantum-safe only with UDP, TCP or DTLS-SRTP: the account is not used
 #
 #   sip/test/pq-test.sh        in the sip/Dockerfile container, after
@@ -275,11 +275,13 @@ stop
 kam_stop
 
 echo "== 3. TLS 1.2 only, and servers that ask for another key share"
-# SecP256r1MLKEM768 is post-quantum but not in OpenSSL's default list, which
-# the phone offers as it is: no group in common, so no connection at all
+# SecP256r1MLKEM768 is post-quantum. OpenSSL 4.1 lists it among the groups the
+# phone offers but sends no key share for it, so the server asks again
+# (HelloRetryRequest): a retry, and post-quantum (3.6 did not list it: no
+# connection)
 for m in "tls12|1 x25519 False -|0 - False t48pq,refused,x25519" \
          "p384|1 secp384r1 False -|0 - False t48pq,refused,secp384r1" \
-         "p256mlkem|0 - False -|0 - False -"; do
+         "p256mlkem|1 SecP256r1MLKEM768 True -|1 SecP256r1MLKEM768 True -"; do
     mode=${m%%|*}; rest=${m#*|}; want_a=${rest%%|*}; want_b=${rest#*|}
     kam_start $mode
     instance alice "$HOST_BARESIP" 5091 440 tls compulsory off

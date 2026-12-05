@@ -43,8 +43,11 @@
  *    session timer's refresh (t48timer) fails and ends it: the shell is
  *    told, and says so.
  *
- * DTLS-SRTP is DTLS 1.2 with a classic key exchange: t48-sip does not start
- * a quantum-safe only account with it. End to end is a later step.
+ * End to end (quantum_safe_only e2e or verified, ;extra=t48pq,e2e[-verified],
+ * docs/e2e.md): all of the above for the SIP, and the audio is t48e2e's
+ * DTLS-SRTP, which holds the call to DTLS 1.3 with ML-KEM itself; so no
+ * a=crypto is asked for. Plain quantum-safe only (on) with DTLS-SRTP is not
+ * started by t48-sip.
  *
  * Each refusal is logged and given to the shell as a MODULE event:
  *   t48pq,refused,<why>         a message of the account, outside a call,
@@ -68,7 +71,10 @@
 #define EKEYREJECTED EPROTO
 #endif
 
-enum { RECHECK_MS = 1000 };
+enum {
+	RECHECK_MS = 1000,
+	RECHECK_E2E_MS = 15000,     /* DTLS 1.3 on the phone, and a lost packet */
+};
 
 /* a call to hang up, or to look at again, once the event that found it is
  * over: hanging up inside an event would free the call under its emitter */
@@ -100,11 +106,34 @@ static bool sdes(const struct ua *ua)
 }
 
 
+/* quantum-safe only, end to end (quantum_safe_only e2e or verified,
+ * docs/e2e.md): the audio is t48e2e's DTLS-SRTP, which holds the call to
+ * DTLS 1.3 with ML-KEM and keeps the audio back until it is keyed */
+static bool e2e_mode(const struct ua *ua)
+{
+	const char *x = ua ? account_extra(ua_account(ua)) : NULL;
+	const char *m = ua ? account_mediaenc(ua_account(ua)) : NULL;
+
+	/* the module itself must be there: an account names its mediaenc
+	   whether or not it loaded, and without it calls go out plain */
+	return x && m && !strcmp(m, "t48e2e") &&
+		menc_find(baresip_mencl(), "t48e2e") &&
+		(strstr(x, ",e2e,") || strstr(x, ",e2e-verified") ||
+		 (strlen(x) >= 4 && !strcmp(x + strlen(x) - 4, ",e2e")));
+}
+
+
+static bool media_ok(const struct ua *ua)
+{
+	return sdes(ua) || e2e_mode(ua);
+}
+
+
 static const char *media_why(const struct ua *ua)
 {
 	const char *m = account_mediaenc(ua_account(ua));
 
-	return m && !strcmp(m, "dtls_srtp") ? "DTLS-SRTP" : "no SRTP";
+	return m && !strcmp(m, "t48e2e") ? "DTLS-SRTP" : "no SRTP";
 }
 
 
@@ -123,15 +152,17 @@ static int crypto_ok(const struct pl *val)
 	uint8_t buf[64];
 	size_t n = sizeof(buf), i;
 
-	if (re_regex(val->p, val->l,
-		     "[0-9]+[ \t]+[^ \t]+[ \t]+inline:[^|\r\n \t]+", NULL, NULL,
-		     &suite, NULL, &key))
+	/* fields one space apart, as srtp's own parser wants them */
+	if (re_regex(val->p, val->l, "[0-9]+ [^ ]+ inline:[^| \r\n]+", NULL,
+		     &suite, &key))
 		return -1;
 	for (i = 0; i < RE_ARRAY_SIZE(suites); i++) {
 		if (pl_strcasecmp(&suite, suites[i].name))
 			continue;
-		return !base64_decode(key.p, key.l, buf, &n) &&
-			n == suites[i].len;
+		/* a key that is not base64: srtp passes over the line */
+		if (base64_decode(key.p, key.l, buf, &n))
+			return -1;
+		return n == suites[i].len;
 	}
 	return -1;
 }
@@ -440,9 +471,9 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 			return;
 		if (!t48pq_group_safe(group))
 			why = group ? group : "no TLS";
-		else if (!sdes(ua))
+		else if (!media_ok(ua))
 			why = media_why(ua);
-		else if (!offer_has_key(msg))
+		else if (!e2e_mode(ua) && !offer_has_key(msg))
 			why = "no usable SRTP key";
 		if (!why)
 			return;
@@ -485,8 +516,8 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		const struct sdp_media *m;
 		int ok;
 
-		if (!call || !pq_only(ua))
-			return;
+		if (!call || !pq_only(ua) || e2e_mode(ua))
+			return;         /* end to end: t48e2e's to check */
 		m = stream_sdpmedia(audio_strm(call_audio(call)));
 		ok = 0;
 		if (!m || (sdp_media_rattr_apply(m, "crypto", crypto_apply,
@@ -508,11 +539,14 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		group = call_tls_group(call);
 		if (!t48pq_group_safe(group))
 			refuse_call(call, group ? group : "no TLS");
-		else if (!sdes(ua))
+		else if (!media_ok(ua))
 			refuse_call(call, media_why(ua));
 		else {
+			/* end to end: DTLS takes longer than a second on the
+			   phone when a packet is lost; looked at all the same */
 			if (!stream_is_secure(audio_strm(call_audio(call))))
-				later_add(call, NULL, RECHECK_MS);
+				later_add(call, NULL, e2e_mode(ua) ?
+					  RECHECK_E2E_MS : RECHECK_MS);
 			if (limited(call)) {
 				warning("t48pq: %s: call %s: the server did"
 					" not Record-Route; no hold or"

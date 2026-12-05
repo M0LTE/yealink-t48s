@@ -60,6 +60,12 @@ struct call {
     int secure;                /* its audio is SRTP (issue #78): CALL_MENC, or "secure" in a sync */
     int tlspq;                 /* its SIP came over TLS with a post-quantum key exchange: "tlspq" (docs/sip.md#quantum-safe) */
     int pq_refused;            /* out, not yet answered: t48pq refused it, or its server's connection */
+    /* end to end (docs/e2e.md): t48e2e's events, or t48ctrl's catch-up */
+    int e2e;                   /* 0 not DTLS-SRTP, 1 DTLS-SRTP not post-quantum, 2 end to end, 3 and verified */
+    int key_changed;           /* the far end's key is not the one remembered */
+    char sas[8];               /* the code, once both sides have it */
+    char sas_fail[24];         /* why there is no code: mismatch, withheld, unacknowledged, none, ... */
+    char e2e_refused[48];      /* what the call ended with when t48e2e ended it */
     long long t_established;
     long long fwd_at;          /* ringing: when No answer forwarding sends it on, 0 never */
     int redirects;             /* out: how many times the far end has forwarded it (3xx) */
@@ -123,6 +129,7 @@ struct acct {
     /* quantum-safe (docs/sip.md#quantum-safe) */
     int sdes_tls;              /* SDES keys inside its TLS connection: TLS, and SRTP not DTLS-SRTP */
     int pq_only;               /* Quantum-safe only: anything else is refused */
+    int pq_level;              /* and how far: 1 to the server, 2 end to end too, 3 and verified (docs/e2e.md) */
     int pq_ready;              /* its calls are SRTP whenever they happen: Compulsory, or made so by Quantum-safe only */
     int tlspq;                 /* registered over a post-quantum key exchange: "tlspq" on REGISTER_OK */
     int pq_refused;            /* Quantum-safe only, and its server chose a classic one (t48pq,refused) */
@@ -271,10 +278,14 @@ static void load_accounts(void)
         cfg_get(f, "voicemail", a->voicemail, sizeof a->voicemail);
         a->inband = !strcmp(cfg_str(f, "dtmf", ""), "inband");
         const char *tr = cfg_str(f, "transport", "udp"), *sr = cfg_str(f, "srtp", "off");
+        const char *qs = cfg_str(f, "quantum_safe_only", "off");
+        a->pq_level = !strcmp(qs, "on") ? 1 : !strcmp(qs, "e2e") ? 2 : !strcmp(qs, "verified") ? 3 : 0;
+        if (a->pq_level >= 2) sr = "dtls";   /* end to end makes SRTP DTLS-SRTP (t48-sip) */
         a->keys_safe = !strcmp(tr, "tls") || !strcmp(sr, "dtls");
         a->sdes_tls = !strcmp(tr, "tls") && strcmp(sr, "dtls");
-        a->pq_only = !strcmp(cfg_str(f, "quantum_safe_only", "off"), "on");
-        a->pq_ready = a->sdes_tls && (a->pq_only || !strcmp(sr, "compulsory"));
+        a->pq_only = a->pq_level > 0;
+        /* t48-sip starts it: to the server, SDES inside TLS; end to end, TLS */
+        a->pq_ready = a->pq_level >= 2 ? !strcmp(tr, "tls") : a->sdes_tls && (a->pq_only || !strcmp(sr, "compulsory"));
         a->used = a->user[0] && a->domain[0];
         a->ringtone = ringtone_code(cfg_str(f, "ringtone", "standard"));
         /* forwarding: each kind on, and with somewhere to go */
@@ -787,6 +798,24 @@ static void incoming(const char *id, const char *peer, const char *name, int acc
     set_state(PH_INCOMING);
 }
 
+/* end to end, as t48ctrl's catch-up has it: "e2e" (classic, e2e, verified), "sas", "sasfail", "keychanged" */
+static void e2e_clear(struct call *c)
+{
+    c->e2e = c->key_changed = 0;
+    c->sas[0] = c->sas_fail[0] = c->e2e_refused[0] = 0;
+}
+
+static void e2e_sync(struct call *c, const char *j, const char *e)
+{
+    char lv[16] = "";
+    e2e_clear(c);
+    t48_json_str(t48_json_get(j, e, "e2e"), e, lv, sizeof lv);
+    c->e2e = !strcmp(lv, "verified") ? 3 : !strcmp(lv, "e2e") ? 2 : !strcmp(lv, "classic") ? 1 : 0;
+    t48_json_str(t48_json_get(j, e, "sas"), e, c->sas, sizeof c->sas);
+    t48_json_str(t48_json_get(j, e, "sasfail"), e, c->sas_fail, sizeof c->sas_fail);
+    c->key_changed = t48_json_true(t48_json_get(j, e, "keychanged"), e);
+}
+
 static void established(void)
 {
     set_tone(T48AC_TONE_OFF);
@@ -801,13 +830,15 @@ static void call_closed(const char *why)
 {
     if (P.st == PH_INCOMING) { finish("Missed call", NULL, T48AC_TONE_OFF); return; }
     if (P.st == PH_INCALL) {
-        finish(P.c.pq_refused ? "Not quantum-safe" : strstr(why, "ransfer") ? "Transferred" : "Call ended", NULL, T48AC_TONE_OFF);
+        finish(P.c.pq_refused ? "Not quantum-safe" : P.c.e2e_refused[0] ? P.c.e2e_refused :
+               strstr(why, "ransfer") ? "Transferred" : "Call ended", NULL, T48AC_TONE_OFF);
         return;
     }
     /* An outgoing call that never connected. The far end's words stay in the log; the screen
      * says what they mean, and the status where it is a fault worth quoting. */
     if (P.c.redirects > MAX_REDIRECTS) { finish("Call failed", "Forwarded too often", T48AC_TONE_ERROR); return; }
     if (P.c.pq_refused) { logmsg("phone: call failed: %.200s", why); finish("Not quantum-safe", NULL, T48AC_TONE_ERROR); return; }
+    if (P.c.e2e_refused[0]) { logmsg("phone: call failed: %.200s", why); finish(P.c.e2e_refused, NULL, T48AC_TONE_ERROR); return; }
     char reason[40], status[16] = "";
     int sip, cause, busy = call_fail_reason(why, reason, sizeof reason, &sip, &cause);
     logmsg("phone: call failed: %.200s", why[0] ? why : "no reason given");
@@ -945,6 +976,9 @@ void phone_sip_response(const char *token, int ok, const char *data)
     if (!strcmp(token, "dial") && P.st == PH_OUTGOING && P.c.pq_refused) {
         /* t48pq refused the call before its INVITE was made (docs/sip.md#quantum-safe) */
         finish("Not quantum-safe", NULL, T48AC_TONE_ERROR);
+    } else if (!strcmp(token, "dial") && P.st == PH_OUTGOING && P.c.e2e_refused[0]) {
+        /* t48e2e refused it before it was made: no seeded random numbers yet (docs/e2e.md) */
+        finish(P.c.e2e_refused, NULL, T48AC_TONE_ERROR);
     } else if (!strcmp(token, "dial") && P.st == PH_OUTGOING && !P.c.id[0]) {
         finish("Call failed", "Invalid number", T48AC_TONE_ERROR);
     } else if ((!strcmp(token, "hold") || !strcmp(token, "resume")) && !P.o_st) {
@@ -1012,6 +1046,40 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         changed();
         return;
     }
+    /* end to end (docs/e2e.md): "t48e2e,e2e,X25519MLKEM768", "t48e2e,sas,on6x", "t48e2e,key_changed,",
+     * "t48e2e,verified,confirmed", "t48e2e,sas_failed,withheld", "t48e2e,refused,not verified", for the
+     * call on screen or the one on hold */
+    if (!strcmp(type, "MODULE") && !strncmp(param, "t48e2e,", 7)) {
+        const char *what = param + 7, *data = strchr(what, ',');
+        char id[160] = "";
+        struct call *c;
+        data = data ? data + 1 : "";
+        t48_json_str(t48_json_get(j, e, "id"), e, id, sizeof id);
+        c = !id[0] ? NULL : !strcmp(id, P.c.id) ? &P.c : !strcmp(id, P.o.id) ? &P.o : NULL;
+        /* refused before the call had an id: the one being made from this account */
+        if (!id[0] && P.st == PH_OUTGOING && !P.c.answered && !P.c.id[0] && P.c.acct == acct) c = &P.c;
+        if (!c) { logmsg("phone: end to end: %s", what); return; }
+        if (!strncmp(what, "e2e,", 4)) { if (c->e2e < 2) c->e2e = 2; }
+        else if (!strncmp(what, "classic,", 8)) { c->e2e = 1; c->sas[0] = 0; }
+        else if (!strncmp(what, "verified,", 9)) c->e2e = 3;
+        else if (!strncmp(what, "key_changed", 11)) c->key_changed = 1;
+        else if (!strncmp(what, "sas,", 4)) snprintf(c->sas, sizeof c->sas, "%s", data);
+        else if (!strncmp(what, "sas_failed,", 11)) {
+            snprintf(c->sas_fail, sizeof c->sas_fail, "%s", data);
+            /* we have the code but the far end never said it has ours: a remembered key still stands */
+            if (strcmp(data, "unacknowledged") && c->e2e == 3) c->e2e = 2;
+        } else if (!strncmp(what, "refused,", 8)) {
+            /* a certificate that is not the far end's own is as suspicious as a code that fails */
+            snprintf(c->e2e_refused, sizeof c->e2e_refused, "%s",
+                     !strcmp(data, "not verified") ? "Not verified" :
+                     !strncmp(data, "random seed", 11) ? "Not ready: random seed not saved yet" :
+                     !strncmp(data, "code", 4) || !strncmp(data, "certificate", 11) || !strcmp(data, "not its identity") ||
+                     !strcmp(data, "no certificate") ? "Code check failed" : "Not end to end");
+        }
+        logmsg("phone: end to end: %s", what);
+        changed();
+        return;
+    }
     /* t48pq's refusals (docs/sip.md#quantum-safe): "t48pq,refused,x25519", "t48pq,call_refused,x25519",
      * "t48pq,limited,no Record-Route", "t48pq,unsafe,UDP" */
     if (!strcmp(type, "MODULE") && !strncmp(param, "t48pq,", 6)) {
@@ -1041,10 +1109,14 @@ void phone_sip_event(const char *type, const char *j, const char *e)
             if (P.c.acct == acct && ((!id[0] && !strncmp(what, "refused,", 8) && P.st == PH_OUTGOING && !P.c.answered && !P.c.id[0]) ||
                                      (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "call_refused,", 13))))
                 P.c.pq_refused = 1;
-            /* a call's keys went over a path that is not quantum-safe (Quantum-safe only off) */
-            if (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "unsafe,", 7) && P.c.tlspq) {
-                logmsg("phone: the call is no longer quantum-safe (%s)", data);
-                P.c.tlspq = 0;
+            /* a call's keys went over a path that is not quantum-safe (Quantum-safe only off):
+             * the call on screen, or the other one, on hold */
+            if (id[0] && !strncmp(what, "unsafe,", 7)) {
+                struct call *u = !strcmp(id, P.c.id) ? &P.c : !strcmp(id, P.o.id) ? &P.o : NULL;
+                if (u && u->tlspq) {
+                    logmsg("phone: the %scall is no longer quantum-safe (%s)", u == &P.o ? "held " : "", data);
+                    u->tlspq = 0;
+                }
             }
             /* the call cannot be held or transferred: its in-call requests would not be quantum-safe */
             if (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "limited,", 8)) {
@@ -1154,6 +1226,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         logmsg("phone: call forwarded by the far end to %s", who);
         P.c.id[0] = 0;
         P.c.secure = P.c.tlspq = 0;   /* the new call says for itself */
+        e2e_clear(&P.c);
         if (who[0]) set_peer(&P.c, who, NULL);
         snprintf(P.note, sizeof P.note, "Forwarded");
         changed();
@@ -1182,6 +1255,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         P.c.held = t48_json_true(t48_json_get(j, e, "onhold"), e);
         P.c.secure = t48_json_true(t48_json_get(j, e, "secure"), e);
         P.c.tlspq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
+        e2e_sync(&P.c, j, e);
         logmsg("phone: picking up a call that was already there (%s)", type);
         if (!strcmp(type, "ESTABLISHED")) {
             established();
@@ -1207,6 +1281,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         P.o.held = 1;
         P.o.secure = t48_json_true(t48_json_get(j, e, "secure"), e);
         P.o.tlspq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
+        e2e_sync(&P.o, j, e);
         P.o_st = O_HELD;
         /* the one the owner was talking to is the one in front */
         if (P.c.held && !t48_json_true(t48_json_get(j, e, "onhold"), e)) {
@@ -1225,6 +1300,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         P.c.held = P.c.remote_held = 0;
         /* a new call: what the old one was says nothing about it (below) */
         P.c.secure = P.c.tlspq = 0;
+        e2e_clear(&P.c);
         changed();
         ours = 1;
     }
@@ -1849,6 +1925,24 @@ static int call_pq(const struct call *c)
     return call_encrypted(c) && c->tlspq && A[c->acct].sdes_tls;
 }
 
+/* end to end, from t48e2e (docs/e2e.md): 2 not verified, 3 verified; only once the audio is up */
+static int call_e2e(const struct call *c)
+{
+    return c->secure && c->e2e >= 2 ? c->e2e : 0;
+}
+
+/* a failed code that says someone may be in the middle, rather than a far end with no codes */
+static int sas_suspicious(const struct call *c)
+{
+    return c->sas_fail[0] && strcmp(c->sas_fail, "none") && strcmp(c->sas_fail, "no random seed");
+}
+
+/* the code can be confirmed: both sides have it, nothing failed, not yet verified */
+static int sas_confirmable(const struct call *c)
+{
+    return call_e2e(c) == 2 && c->sas[0] && !c->sas_fail[0];
+}
+
 static void chips(int cx, int x, int y)
 {
     const char *t[6];
@@ -1861,11 +1955,15 @@ static void chips(int cx, int x, int y)
     /* SDES over UDP or TCP sends the keys in clear in the SDP: SRTP, but not called encrypted */
     int enc = n;
     if (call_encrypted(&P.c)) { t[n] = "Encrypted"; role[n++] = B_GO; }
-    /* quantum-safe to the server (docs/sip.md#quantum-safe); it is encrypted too, so where there is
-     * no room for both (the small screen, muted or held) it stands alone */
-    if (call_pq(&P.c)) { t[n] = "Quantum-safe to server"; role[n++] = B_GO; }
+    /* quantum-safe to the server (docs/sip.md#quantum-safe), or end to end (docs/e2e.md), which says more;
+     * either is encrypted too, so where there is no room for both (the small screen, muted or held) it
+     * stands alone */
+    int level = call_e2e(&P.c) == 3 || call_e2e(&P.c) == 2 || call_pq(&P.c);
+    if (call_e2e(&P.c) == 3) { t[n] = "End to end, verified"; role[n++] = B_GO; }
+    else if (call_e2e(&P.c) == 2) { t[n] = "End to end, not verified"; role[n++] = B_LIT; }
+    else if (call_pq(&P.c)) { t[n] = "Quantum-safe to server"; role[n++] = B_GO; }
     for (int i = 0; i < n; i++) w += ui_tag_width(t[i]) + (i ? (SMALL ? 14 : 20) : 0);
-    if (call_pq(&P.c) && w > SW - 24) {
+    if (level && w > SW - 24) {
         w -= ui_tag_width(t[enc]) + (SMALL ? 14 : 20);
         t[enc] = t[enc + 1];
         n--;
@@ -2012,6 +2110,59 @@ static void draw_incoming_small(void)
 
 static void call_time(char *out, size_t n);
 
+/* where the code's Confirm button is on the T48S */
+#define CONFIRM_X (SW / 2 + 30)
+#define CONFIRM_Y 274
+#define CONFIRM_W 150
+#define CONFIRM_H 50
+
+static void confirm_code(void)
+{
+    if (!sas_confirmable(&P.c)) return;
+    logmsg("phone: code confirmed");
+    sipc_cmd("e2e_confirm", P.c.id);
+}
+
+/* end to end's lines on the call screen (docs/e2e.md): a warning, then the code (with its Confirm
+ * button on the T48S; a soft key on a small screen), or that there is none. 0 if nothing to say. */
+static int e2e_line(int cx, int y, int maxw, int small)
+{
+    const struct call *c = &P.c;
+    char b[80];
+    const char *warn = NULL;
+
+    if (!call_e2e(c) && !c->sas_fail[0]) return 0;
+    if (sas_suspicious(c)) warn = small ? "Code check failed" : "Code check failed: possible eavesdropper";
+    else if (c->key_changed && call_e2e(c) == 2) warn = small ? "Key changed" : "Key changed: compare the code";
+    if (small) {
+        if (warn && c->sas[0] && !sas_suspicious(c)) snprintf(b, sizeof b, "%s: code %s", warn, c->sas);
+        else if (warn) snprintf(b, sizeof b, "%s", warn);
+        else if (c->sas[0]) snprintf(b, sizeof b, "Code %s", c->sas);
+        else if (c->sas_fail[0]) snprintf(b, sizeof b, "No code from the far end");
+        else return 0;
+        const t48_font *f = warn || c->sas[0] ? &t48_font_bold : &t48_font_normal;
+        uint32_t ink = warn ? C_BAD : c->sas[0] ? C_TEXT : C_DIM;
+        if (t48_text_width(f, b) <= maxw) t48_text_centre(&ui, cx, y, f, ink, b);
+        else t48_text_fit(&ui, (SW - maxw) / 2, y, maxw, f, ink, b);
+        return 1;
+    }
+    if (!warn && !c->sas[0] && !c->sas_fail[0]) return 0;
+    if (warn) t48_text_centre(&ui, cx, y, &t48_font_normal, C_BAD, warn);
+    if (c->sas[0] && !sas_suspicious(c)) {
+        snprintf(b, sizeof b, "Code %s", c->sas);
+        if (sas_confirmable(c)) {
+            t48_text_right(&ui, CONFIRM_X - 24, CONFIRM_Y + (CONFIRM_H - t48_font_head.height) / 2, &t48_font_head, C_TEXT, b);
+            ui_btn(CONFIRM_X, CONFIRM_Y, CONFIRM_W, CONFIRM_H, "Confirm", B_GO);
+        } else {
+            t48_text_centre(&ui, cx, CONFIRM_Y + (CONFIRM_H - t48_font_head.height) / 2, &t48_font_head, C_DIM, b);
+        }
+    } else if (!warn) {
+        t48_text_centre(&ui, cx, CONFIRM_Y + 12, &t48_font_normal, C_DIM, "No code from the far end");
+    }
+    (void)maxw;
+    return 1;
+}
+
 static void draw_incall_small(void)
 {
     char t[24], b[120];
@@ -2039,6 +2190,8 @@ static void draw_incall_small(void)
         ui_tile(SM, 162, SW - 2 * SM, 34, 0, &ink);
         ui_lamp(SM + 12, 162 + 11, P.o_st == O_WAITING ? C_GOOD : C_ACCENT);
         t48_text_fit(&ui, SM + 34, 162 + (34 - t48_font_bold.height) / 2, SW - 2 * SM - 46, &t48_font_bold, ink.text, b);
+    } else if (e2e_line(SW / 2, 168, SW - 2 * SM, 1)) {
+        /* the code, or why there is none (docs/e2e.md) */
     } else if (P.note[0]) {
         t48_text_centre(&ui, SW / 2, 168, &t48_font_normal, C_DIM, P.note);
     } else if (P.c.dtmf[0]) {
@@ -2051,6 +2204,7 @@ static void draw_incall_small(void)
     chips(SW / 2, 0, 208);
     if (P.o_st == O_WAITING) ui_bar("Answer", B_GO, "Decline", B_STOP, NULL, 0, "End", B_STOP);
     else if (P.o_st == O_HELD && !P.joining) ui_bar("Swap", B_FIRST, "Join", B_FIRST, "Mute", P.muted ? B_LIT : B_PLAIN, "End", B_STOP);
+    else if (sas_confirmable(&P.c)) ui_bar("Mute", P.muted ? B_LIT : B_PLAIN, "Hold", P.c.held ? B_LIT : B_PLAIN, "Confirm", B_GO, "End", B_STOP);
     else ui_bar("Mute", P.muted ? B_LIT : B_PLAIN, "Hold", P.c.held ? B_LIT : B_PLAIN, "Transfer", B_PLAIN, "End", B_STOP);
 }
 
@@ -2101,6 +2255,8 @@ void phone_soft(int b)
             if (b == 0) swap_calls(); else if (b == 1) join_calls(); else { phone_key(SK_MUTE, 1); break; }
             update_lamps();
             changed();
+        } else if (b == 2 && sas_confirmable(&P.c)) {
+            confirm_code();
         } else {
             phone_key(b == 0 ? SK_MUTE : b == 1 ? SK_HOLD : SK_TRANSFER, 1);
         }
@@ -2202,6 +2358,7 @@ static void draw_banner(int side)
 static void draw_incall(void)
 {
     char t[24];
+    int e2e_drawn = 0;
     int side = P.keypad || P.xfer;       /* the keypad takes the right of the screen */
     int cx = side ? 248 : SW / 2, maxw = side ? 440 : 720;
 
@@ -2230,12 +2387,15 @@ static void draw_incall(void)
     if (P.o_st && !P.xfer) {
         draw_banner(side);
         if (P.note[0]) t48_text_centre(&ui, cx, 362, &t48_font_small, C_DIM, P.note);
+    } else if (!side && e2e_line(cx, 248, maxw, 0)) {
+        /* the code and its Confirm button, or why there is none (docs/e2e.md); the tags move down */
+        e2e_drawn = 1;
     } else if (P.note[0]) {
         t48_text_centre(&ui, cx, 276, &t48_font_normal, C_DIM, P.note);
     } else if (P.parked && !side) {
         t48_text_centre(&ui, cx, 276, &t48_font_normal, C_DIM, "Lift handset to resume");
     }
-    chips(cx, 0, 318);
+    chips(cx, 0, e2e_drawn ? 342 : 318);
 
     if (P.xfer) {
         ui_btn(24, ROW_Y, 132, ROW_H, "Transfer", P.number[0] ? B_GO : B_OFF);
@@ -2320,6 +2480,10 @@ void phone_touch(int x, int y)
             else if (ui_inside(x, y, 164, ROW_Y, 132, ROW_H)) phone_key(T48_KEY_OK, 1);
             else if (ui_inside(x, y, 304, ROW_Y, 80, ROW_H)) { delete_char(); changed(); }
             else if (ui_inside(x, y, 392, ROW_Y, 80, ROW_H)) { P.xfer = 0; P.number[0] = 0; changed(); }
+            break;
+        }
+        if (!P.o_st && !P.keypad && sas_confirmable(&P.c) && ui_inside(x, y, CONFIRM_X, CONFIRM_Y, CONFIRM_W, CONFIRM_H)) {
+            confirm_code();
             break;
         }
         if (P.o_st && !P.keypad && ui_inside(x, y, 548, BAN_Y, 108, BAN_H)) {
@@ -2568,7 +2732,9 @@ static void acct_status(int i, char *out, size_t n, uint32_t *colour, const char
 {
     *colour = C_DIM;
     if (acct_pq_bad(i)) { snprintf(out, n, "%s: not quantum-safe", name); *colour = C_BAD; }
-    else if (A[i].reg == REG_OK && A[i].tlspq && A[i].pq_ready) { snprintf(out, n, "%s: quantum-safe", name); *colour = C_GOOD; }
+    else if (A[i].reg == REG_OK && A[i].tlspq && A[i].pq_ready)
+        snprintf(out, n, "%s: %s", name, A[i].pq_level == 3 ? "verified" : A[i].pq_level == 2 ? "end to end" : "to server"),
+            *colour = C_GOOD;
     else if (A[i].reg == REG_OK) { snprintf(out, n, "%s", name); *colour = C_GOOD; }
     else if (A[i].reg == REG_FAIL) { snprintf(out, n, "%s: not registered", name); *colour = C_BAD; }
     else if (A[i].reg == REG_TRYING) { snprintf(out, n, "%s: registering", name); *colour = C_ACCENT; }
@@ -2630,6 +2796,12 @@ const char *phone_state(const char *key)
     if (!strcmp(key, "secure")) return P.c.secure ? "1" : "0";
     if (!strcmp(key, "encrypted")) return call_encrypted(&P.c) ? "1" : "0";
     if (!strcmp(key, "quantumsafe")) return call_pq(&P.c) ? "1" : "0";
+    /* end to end (docs/e2e.md): none, e2e or verified; the code, or -; and why there is none */
+    if (!strcmp(key, "e2e")) return call_e2e(&P.c) == 3 ? "verified" : call_e2e(&P.c) == 2 ? "e2e" : "none";
+    if (!strcmp(key, "sas")) return P.c.sas[0] ? P.c.sas : "-";
+    if (!strcmp(key, "confirmable")) return sas_confirmable(&P.c) ? "1" : "0";
+    if (!strcmp(key, "sasfail")) return P.c.sas_fail[0] ? P.c.sas_fail : "-";
+    if (!strcmp(key, "keychanged")) return P.c.key_changed ? "1" : "0";
     if (!strcmp(key, "keypad")) return P.keypad ? "1" : "0";
     if (!strcmp(key, "xfer")) return P.xfer ? "1" : "0";
     if (!strcmp(key, "number")) return P.number[0] ? P.number : "-";
@@ -2663,7 +2835,8 @@ const char *phone_state(const char *key)
     if (!strncmp(key, "pq.", 3)) {
         int i = atoi(key + 3) - 1;
         if (i < 0 || i >= MAX_ACCTS || !A[i].on) return "no";
-        return acct_pq_bad(i) ? "bad" : A[i].reg == REG_OK && A[i].tlspq && A[i].pq_ready ? "yes" : "no";
+        return acct_pq_bad(i) ? "bad" : A[i].reg == REG_OK && A[i].tlspq && A[i].pq_ready ?
+               (A[i].pq_level == 3 ? "verified" : A[i].pq_level == 2 ? "e2e" : "yes") : "no";
     }
     if (!strcmp(key, "accounts")) { snprintf(b, sizeof b, "%d", accts_on()); return b; }
     /* what the screens call account N, and the status bar's line */
