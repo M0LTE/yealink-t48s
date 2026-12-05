@@ -13,7 +13,7 @@ run ./t48-config --config simdata/config set sip srtp compulsory
 wait 1500
 run sh -c "echo tls X25519MLKEM768 > simdata/sip.sock.cmd"
 waitstate pq.1 yes 3000
-expectstate acct.line example.org:_quantum-safe
+expectstate acct.line example.org:_to_server
 wait 200
 shot shots/phone-idle-quantum-safe.png
 key 1
@@ -150,7 +150,7 @@ key down
 key down
 key down
 expectstate settings.row Status
-expectstate settings.value Registered,_quantum-safe
+expectstate settings.value Registered,_To_server
 key x
 key x
 key x

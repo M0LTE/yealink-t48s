@@ -1024,8 +1024,8 @@ static void build_sip(const char *arg)
     snprintf(acc, sizeof acc, "pq.%d", n);
     const char *pq = phone_state(acc);   /* docs/sip.md#quantum-safe */
     add_info("Status", !strcmp(pq, "bad") ? "Not quantum-safe" : !strcmp(phone_state("sip"), "up") ? (!strcmp(reg, "ok") ?
-             (!strcmp(pq, "yes") ? "Registered, quantum-safe" : !strcmp(pq, "e2e") ? "Registered, end to end only" :
-              !strcmp(pq, "verified") ? "Registered, verified only" : "Registered") : !strcmp(reg, "fail") ? "Not registered" :
+             (!strcmp(pq, "yes") ? "Registered, To server" : !strcmp(pq, "e2e") ? "Registered, End to end" :
+              !strcmp(pq, "verified") ? "Registered, Verified" : "Registered") : !strcmp(reg, "fail") ? "Not registered" :
              !strcmp(reg, "trying") ? "Registering" : "Off") : "No service");
     if (cfg_str(f, "user", "")[0] || cfg_str(f, "domain", "")[0])
         snprintf(add_action("Remove account", A_ACCOUNT_REMOVE, "")->def, sizeof rows[0].def, "%s", f);

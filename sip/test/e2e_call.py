@@ -21,7 +21,7 @@ of which must hold:
     changed         both warn that the key changed
     new             neither knows the other's key
     sas-failed=WHY  alice says the code failed, for WHY
-    refused=WHY     alice ends the call, saying WHY
+    refused=WHY     alice ends the call, or refuses to make it, saying WHY
     bob-refused=WHY the same on bob's side
     dial-fails      alice's call never rings bob (say why with logged=)
     logged=TEXT     alice's log says TEXT (checked at the end)
@@ -156,6 +156,9 @@ def main():
     rang = bob.wait(lambda: bob.has("CALL_INCOMING"), 6)
     if "dial-fails" in flags:
         check(not rang, "bob never rang")
+        if "refused" in arg:
+            alice.wait(lambda: "refused" in alice.got, 3)
+            check(arg["refused"] in alice.got.get("refused", ""), f"alice says why: {alice.got.get('refused', 'nothing')}")
         if "logged" in arg:
             time.sleep(0.5)
             check(logged(arg["logged"]), f"alice's log says why ({arg['logged']})")

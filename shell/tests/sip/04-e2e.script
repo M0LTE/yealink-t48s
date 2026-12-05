@@ -12,7 +12,7 @@ wait 1500
 run sh -c "echo tls X25519MLKEM768 > simdata/sip.sock.cmd"
 waitstate reg ok 3000
 waitstate pq.1 e2e 3000
-expectstate acct.line example.org:_end_to_end_only
+expectstate acct.line example.org:_end_to_end
 wait 200
 shot shots/phone-idle-e2e.png
 # ---- a call: end to end, then the code, then Confirm ----
@@ -94,6 +94,34 @@ waitstate phone ended 3000
 expectstate ended Not_verified
 wait 200
 shot shots/phone-call-not-verified.png
+key x
+waitstate phone idle 3000
+# ---- a certificate the far end's SDP did not name: as suspicious as a failed code ----
+key 1
+key 0
+key 0
+key 2
+key ok
+waitstate phone incall 4000
+run sh -c "echo secure > simdata/sip.sock.cmd"
+waitstate encrypted 1 3000
+run sh -c "echo e2e refused certificate_not_in_SDP > simdata/sip.sock.cmd"
+waitstate phone ended 3000
+expectstate ended Code_check_failed
+key x
+waitstate phone idle 3000
+# ---- not seeded yet: the call is not made, and the screen says why ----
+run sh -c "echo e2erefuse random_seed_not_saved_yet > simdata/sip.sock.cmd"
+wait 300
+key 1
+key 0
+key 0
+key 2
+key ok
+waitstate phone ended 3000
+expectstate ended Not_ready:_random_seed_not_saved_yet
+wait 200
+shot shots/phone-call-not-ready.png
 key x
 waitstate phone idle 3000
 # ---- the levels, on the account's Advanced page ----

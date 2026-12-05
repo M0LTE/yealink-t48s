@@ -18,6 +18,8 @@ SOCKET.cmd is done and the file removed:
     e2e WHAT [DETAIL]         t48e2e says WHAT about every call (docs/e2e.md): e2e GROUP, classic
                               PROTO, sas CODE, key_changed, verified HOW, sas_failed WHY,
                               refused WHY (and the call ends); _ in DETAIL is a space
+    e2erefuse WHY             t48e2e refuses the next call dialled before it is made (an account
+                              event, then the dial fails), as with no seeded random numbers
 The command e2e_confirm CALL-ID is answered as t48e2e does: verified,confirmed."""
 import json
 import os
@@ -38,6 +40,7 @@ answer_at = {}  # id -> when a dialled call is answered
 refuse = None   # the reason the next dialled call is refused with
 tls = {}        # tlsgroup and tlspq of registrations and calls, once "tls" has said
 pqrefused = None
+e2erefuse = None
 serial = 0
 
 
@@ -99,6 +102,8 @@ while True:
                 elif words and words[0] == "unsafe":
                     for call in calls.values():
                         send(c, type="MODULE", **dict(call, param="t48pq,unsafe,UDP"))
+                elif words and words[0] == "e2erefuse":
+                    e2erefuse = " ".join(words[1:]).replace("_", " ")
                 elif words and words[0] == "e2e":
                     detail = " ".join(words[2:]).replace("_", " ")
                     for call in calls.values():
@@ -126,8 +131,13 @@ while True:
                 if len(rest) < int(n) + 1:
                     break
                 msg, buf = json.loads(rest[:int(n)]), rest[int(n) + 1:]
-                send(c, response=True, ok=True, token=msg.get("token", ""), data="")
                 what, arg = msg.get("command"), msg.get("params") or ""
+                if what == "dial" and e2erefuse is not None:
+                    send(c, event=True, type="MODULE", accountaor=aors[0], param=f"t48e2e,refused,{e2erefuse}")
+                    send(c, response=True, ok=False, token=msg.get("token", ""), data="Permission denied")
+                    e2erefuse = None
+                    continue
+                send(c, response=True, ok=True, token=msg.get("token", ""), data="")
                 print(f"fakesip: {what} {arg}", file=sys.stderr, flush=True)
                 if what == "dial" and pqrefused is not None:
                     # as t48pq: the connection to the server is refused before the INVITE goes

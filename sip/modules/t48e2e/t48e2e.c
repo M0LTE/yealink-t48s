@@ -132,7 +132,7 @@ struct e2e_media {
 };
 
 /* the verified deadline of a call on an e2e-verified account, from its
- * answer or its early media */
+ * answer */
 struct deadline {
 	struct le le;
 	struct tmr tmr;
@@ -355,6 +355,8 @@ static void set_verified(struct e2e_media *m, const char *how)
 }
 
 
+static void report_secure(struct e2e_media *m);
+
 /* ---------- the verified deadline, from the call's answer ---------- */
 
 static void deadline_destructor(void *arg)
@@ -406,9 +408,12 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 
 	if (!call)
 		return;
-	/* from the answer, or from early media if that comes first */
-	if ((ev == BEVENT_CALL_ESTABLISHED || ev == BEVENT_CALL_PROGRESS) &&
-	    required(call) == 2 &&
+	/* a verified account's audio waits for the answer: early media comes
+	   from whoever the server likes and can never be verified */
+	if (ev == BEVENT_CALL_ESTABLISHED && call_media(call))
+		report_secure(call_media(call));
+	/* the deadline runs from the answer */
+	if (ev == BEVENT_CALL_ESTABLISHED && required(call) == 2 &&
 	    !deadline_find(call_id(call))) {
 		d = mem_zalloc(sizeof(*d), deadline_destructor);
 		if (!d)
@@ -644,7 +649,12 @@ static void report_secure(struct e2e_media *m)
 	char buf[32];
 	int i;
 
+	struct call *call = media_call(m);
+
 	if (!rtp->negotiated || (!m->mux && rtcp->app_sock && !rtcp->negotiated))
+		return;
+	/* no early media on a verified account (see event_handler) */
+	if (required(call) == 2 && call_state(call) != CALL_STATE_ESTABLISHED)
 		return;
 	for (i = 0; i < 2; i++) {
 		struct comp *c = &m->compv[i];
@@ -736,7 +746,9 @@ static bool e2e_estab(struct e2e_media *m, SSL *ssl)
 		return false;
 	}
 	str_ncpy(m->callid, call_id(call), sizeof(m->callid));
-	m->pq = conn_pq(ssl, &m->proto, &group) && !m->classic_conn;
+	/* unseeded, nothing is claimed for it: shown as classic */
+	m->pq = conn_pq(ssl, &m->proto, &group) && !m->classic_conn &&
+		rng_ready();
 	str_ncpy(m->group, group, sizeof(m->group));
 
 	if (!m->pq) {
@@ -991,10 +1003,10 @@ static int session_alloc(struct menc_sess **sessp, struct sdp_session *sdp,
 	/* arg is the call (baresip's call.c); an account that is quantum-safe
 	   only takes no call without the identity and a seeded generator */
 	if (required(arg) && (!e2e.tls_pq || !rng_ready())) {
-		warning("t48e2e: %s: call refused: %s\n",
-			account_aor(ua_account(call_get_ua(arg))),
-			e2e.tls_pq ? "random seed not saved yet" :
-			"no identity key yet: random seed not saved");
+		warning("t48e2e: %s: call refused: random seed not saved"
+			" yet\n", account_aor(ua_account(call_get_ua(arg))));
+		module_event("t48e2e", "refused", call_get_ua(arg), NULL,
+			     "%s", "random seed not saved yet");
 		return EACCES;
 	}
 	sess = mem_zalloc(sizeof(*sess), sess_destructor);
@@ -1142,7 +1154,7 @@ static int media_alloc(struct menc_media **mp, struct menc_sess *sess,
 	m->ours = e2e.tls_pq && has_rattr(m, ATTR_PQ);
 	if (required(call) && (!e2e.tls_pq || !rng_ready())) {
 		/* a backstop to session_alloc; refuse() waits for a timer */
-		refuse(m, "random seed not saved");
+		refuse(m, "random seed not saved yet");
 		return 0;
 	}
 

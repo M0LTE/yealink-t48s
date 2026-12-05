@@ -5,7 +5,8 @@
 # at boot; a seed saved this late carries what the pool gathered while the
 # phone ran, which the seed rcS saves at boot does not. "aged" beside it says
 # such a seed exists, and rcS then marks the pool seeded (/run/t48-seeded)
-# for Linux 3.6, which cannot say so itself. /data must be in flash.
+# for Linux 3.6, which cannot say so itself; this service marks it too once
+# it has saved one. /data must be in flash.
 exec 2>&1 </dev/null
 grep -q '^ubi0:data /data ' /proc/mounts || exec sleep 86400
 up=$(cut -d. -f1 /proc/uptime)
@@ -13,6 +14,9 @@ up=$(cut -d. -f1 /proc/uptime)
 if seedrng -d /data/seed >/dev/null 2>&1; then
     : > /data/seed/aged
     sync
+    # the pool has run long enough to save from: seeded now, not only at
+    # the next boot
+    : > /run/t48-seeded
 else
     echo "seed: seedrng failed; the next boot is not marked seeded"
 fi

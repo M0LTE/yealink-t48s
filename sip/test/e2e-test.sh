@@ -30,6 +30,8 @@
 #   9. End to end holds the account to To server too: a server that chooses
 #      a classic key exchange, and the account is not registered and calls
 #      nobody
+#  10. an owner's config from an older release (dtls_srtp, no t48pq): t48-sip
+#      puts the modules in and the call is end to end
 #   8. failing closed: bob's RTP DTLS sent to a black hole (udpsink.py) so
 #      only RTCP's finishes: nothing flows; no rtcp-mux; and attackers, by
 #      t48e2e_test_attack: a different certificate on RTCP, a fingerprint
@@ -47,10 +49,10 @@ HOST_BARESIP=${HOST_BARESIP:-$T/sip-host/bin/baresip}
 ARM_BARESIP=${ARM_BARESIP:-$T/sip-arm/bin/baresip}
 W=${W:-/tmp/t48-sip-test}
 rm -rf $W/* && mkdir -p $W
-SECTIONS=${SECTIONS:-0123456789}
+SECTIONS=${SECTIONS:-0123456789A}
 on() { case "$SECTIONS" in *$1*) return 0 ;; esac; return 1; }
 FAILS=0
-KAM_CONF= PIDS= MITM= MALLORY_BIN= MALLORY_SIP= BOB_CONF= BOB_BIN= BOB_SIP= ALICE_BIN= SIP2= ALICE_CFG= BOB_CFG= ALICE_PORTS= SINK=
+OLDCFG= KAM_CONF= PIDS= MITM= MALLORY_BIN= MALLORY_SIP= BOB_CONF= BOB_BIN= BOB_SIP= ALICE_BIN= SIP2= ALICE_CFG= BOB_CFG= ALICE_PORTS= SINK=
 cleanup() { kill $PIDS $KAM $SINK $DNS 2>/dev/null || true; }
 trap cleanup EXIT
 pass() { echo "PASS $1"; }
@@ -114,6 +116,8 @@ instance() {
         -e "s|^audio_source.*|audio_source\t\t$5|" \
         -e "s|^audio_player.*|audio_player\t\t$6|" \
         "$S/config/config" > $d/config.in
+    # an owner's config kept from an older release: baresip's dtls_srtp, no t48pq
+    [ -z "$OLDCFG" ] || sed -i -e 's/t48e2e\.so/dtls_srtp.so/' -e '/t48pq\.so/d' $d/config.in
     printf 'net_interface\t\t127.0.0.1\ndns_server\t\t127.0.0.1:%s\nt48e2e_verify_seconds\t3\nt48e2e_sas_seconds\t3\n' \
         $DNSPORT >> $d/config.in
     [ -z "$CFG" ] || printf "$CFG\n" >> $d/config.in
@@ -310,9 +314,10 @@ BOB_CFG=
 # real uptime): an e2e account takes no call, in or out; another makes no
 # identity and shows no code
 ALICE_CFG='t48e2e_test_attack\tnoseed'
-call noseed-out "quantum_safe_only=e2e" "srtp=dtls" dial-fails "logged=random seed not saved"
+call noseed-out "quantum_safe_only=e2e" "srtp=dtls" dial-fails "logged=random seed not saved" \
+    "refused=random seed not saved yet"
 rm -rf $W/alice-e2e
-call noseed-plain "srtp=dtls" "srtp=dtls" alice-e2e "sas-failed=no random seed" confirm-refused tones
+call noseed-plain "srtp=dtls" "srtp=dtls" alice-classic confirm-refused tones
 [ ! -e $W/alice-e2e/identity.pem ] && pass "no identity made unseeded" || fail "no identity made unseeded"
 ALICE_CFG= BOB_CFG='t48e2e_test_attack\tnoseed'
 call noseed-in "srtp=dtls" "quantum_safe_only=e2e" dial-fails
@@ -335,6 +340,17 @@ kam_start
 call classic-server "quantum_safe_only=e2e" "srtp=dtls" dial-fails "logged=not quantum-safe"
 kam_stop
 KAM_CONF=
+fi
+
+if on A; then
+echo "== 10. an owner's config from an older release"
+kam_start
+OLDCFG=1
+call old-config "quantum_safe_only=e2e" "srtp=dtls" e2e same-code tones "logged=t48pq.so added to the config"
+OLDCFG=
+grep -q "^module.*t48e2e.so" $W/alice/run/config 2>/dev/null || grep -q "t48e2e" $W/old-config-alice.log &&
+    pass "dtls_srtp became t48e2e" || fail "dtls_srtp became t48e2e"
+kam_stop
 fi
 
 echo "failures: $FAILS"

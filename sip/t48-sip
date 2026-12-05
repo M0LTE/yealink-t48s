@@ -317,11 +317,26 @@ else
         echo "t48-sip: CA list $capath missing or empty; TLS servers will be refused" >&2
     fi
 fi
-grep -q ';mediaenc=srtp' "$RUN/accounts" || sed -i '/^module[[:space:]]*srtp\.so/d' "$RUN/config"
+# An owner's config from an older release names baresip's dtls_srtp, which
+# t48e2e replaces; and any config may lack a module an account needs. baresip
+# would only warn and make plain calls, so each module an account needs is
+# put in, before the first module_app as the shipped config has it: media
+# encryption ahead of account.so, t48pq ahead of menu.so (docs/e2e.md).
+sed -i 's/^\(module[[:space:]]*\)dtls_srtp\.so/\1t48e2e.so/' "$RUN/config"
+need_module() { # KIND NAME
+    grep -q "^$1[[:space:]]*$2" "$RUN/config" && return 0
+    echo "t48-sip: $2 added to the config: an account needs it" >&2
+    awk -v l="$1\t\t$2" '!done && /^module_app[ \t]/ { print l; done = 1 } { print } END { if (!done) print l }' \
+        "$RUN/config" > "$RUN/config.new" && mv "$RUN/config.new" "$RUN/config"
+}
+if grep -q ';mediaenc=srtp' "$RUN/accounts"; then need_module module srtp.so
+else sed -i '/^module[[:space:]]*srtp\.so/d' "$RUN/config"; fi
 if grep -q ';mediaenc=t48e2e' "$RUN/accounts"; then
+    need_module module t48e2e.so
     printf 't48e2e_dir\t\t%s\n' "${T48_SIP_E2E:-$(dirname "$SETTINGS")/e2e}" >> "$RUN/config"
 else
     sed -i '/^module[[:space:]]*t48e2e\.so/d' "$RUN/config"
 fi
+grep -q ';extra=t48pq' "$RUN/accounts" && need_module module_app t48pq.so
 
 exec "$BARESIP" -f "$RUN" "$@"

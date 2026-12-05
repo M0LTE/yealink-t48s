@@ -21,10 +21,11 @@ An account with `srtp=dtls` uses the `t48e2e` module for its media, in place of 
 - **One certificate per call.** Every DTLS connection of the call's audio (RTP, RTCP) must show the same certificate as the first; otherwise the call is ended. An SDP may list several fingerprints, and the code covers one connection. A second DTLS connection on a component that is already keyed is not taken.
 - **rtcp-mux** is offered on DTLS-SRTP accounts (`t48-sip` adds `rtcp_mux=yes`): RTP and RTCP on one port, so one handshake rather than two. Without it, each component has its own DTLS connection, and each is checked.
 - **No renegotiation** (`SSL_OP_NO_RENEGOTIATION`), and a connection that is not post-quantum under a post-quantum RTP connection (RTCP without rtcp-mux) makes the whole call classic, not end to end.
+- **Modules.** `t48-sip` puts into baresip's config each module an account needs (`srtp.so`, `t48e2e.so`, `t48pq.so`), and turns an older config's `dtls_srtp.so` into `t48e2e.so`, so an owner's config kept from before (`/data/local/sip/config`) cannot leave an end-to-end account on plain RTP. t48pq also counts an account as end to end only while `t48e2e` is loaded, and checks that its audio is secure 15 s after the answer.
 - **Fail closed.** From the moment the media exists, nothing that looks like RTP or RTCP leaves or is played on its sockets until that socket's keys are in. The audio counts as secure only once its RTP connection, and RTCP's when it has its own, has passed every check; RTCP finishing first changes nothing. In an `e2e` account every connection, RTCP's too, must be post-quantum.
 - **DTLS 1.2 far ends** get a plain DTLS-SRTP call, as before, unless the account is Quantum-safe only (below).
 - **No identity key, no call.** If `identity.pem` is there but cannot be read, every call on a DTLS-SRTP account is refused, never made in plain RTP: the log says `identity key /data/config/e2e/identity.pem unusable; move it away to make a new one`.
-- **Randomness.** The identity key is made the first time a DTLS-SRTP account starts or calls with the random number generator seeded, and each code's nonce needs the same. Linux 3.17 and later say when it is (getrandom). Linux 3.6, the fallback kernel, cannot, and its pool gathers little at boot. So the `seed` service saves a seed with `seedrng` once the phone has been up 15 minutes, and every six hours, and leaves `/data/seed/aged`; at the next boot `rcS` feeds the seed in and, only if `seedrng` succeeded and such a seed exists, writes `/run/t48-seeded`, which is what counts as seeded there. The phone is switched off by pulling the power, so there is no seed saved at shutdown. Until it is seeded, an account that is Quantum-safe only takes no call, in or out (the log: `call refused: random seed not saved yet`), and other DTLS-SRTP accounts make no identity, show the P-256 certificate only and show no code.
+- **Randomness.** The identity key is made the first time a DTLS-SRTP account starts or calls with the random number generator seeded, and each code's nonce needs the same. Linux 3.17 and later say when it is (getrandom). Linux 3.6, the fallback kernel, cannot, and its pool gathers little at boot. So the `seed` service saves a seed with `seedrng` once the phone has been up 15 minutes, and every six hours, leaves `/data/seed/aged` and writes `/run/t48-seeded`, which is what counts as seeded there; at the next boot `rcS` feeds the seed in and, only if `seedrng` succeeded and such a seed exists, writes `/run/t48-seeded` at once. The phone is switched off by pulling the power, so there is no seed saved at shutdown. Until it is seeded, an account held to end to end takes no call, in or out (the log: `call refused: random seed not saved yet`; the screen: **Not ready: random seed not saved yet**), and other DTLS-SRTP accounts make no identity, show the P-256 certificate only, show no code, and count as classic, not end to end.
 
 ## The code
 
@@ -66,9 +67,10 @@ After the DTLS handshake, the two phones run a short exchange inside the DTLS co
 
 - **During a call**, beside Encrypted: **End to end, not verified** (amber) once the call's DTLS is post-quantum, and **End to end, verified** (green) once the code is confirmed or the far end's key is the one remembered. Neither says the server cannot listen: before the code is read, a server in the middle cannot be ruled out. They take the place of Quantum-safe to server, which says less.
 - **The code** shows under the time once both phones have it (`Code on6x`), with a **Confirm** button beside it on the T48S and **Confirm** on the third soft key of the T46S, in place of Transfer. Confirm asks baresip (`e2e_confirm`), and the level turns to verified when it says so. There is no Confirm after a failure, or while one phone may not have the code.
-- **Warnings**, in red over the code: `Key changed (restore, reset or new phone?): compare the code` (on the T46S `Key changed: code k7qe`), and `Code check failed: someone may be in the middle`. A far end with no codes: `No code from the far end`, in grey; the rule for the people is then not to confirm on the other phone either.
-- **Before a call**, an account held to end to end says so after its name on the idle screen and in Settings: `end to end only`, `verified only` (`quantum-safe` for To server, as before).
-- **A call ended** by these rules says why: **Not end to end**, **Not verified**, **Code check failed**.
+- **Warnings**, in red over the code: `Key changed: compare the code` (on the T46S `Key changed: code k7qe`), and `Code check failed: possible eavesdropper`. A changed key is what a restore from backup, a factory reset or a new phone look like, as well as someone in the middle; only reading out the code tells them apart. A far end with no codes: `No code from the far end`, in grey; the rule for the people is then not to confirm on the other phone either.
+- **Before a call**, an account held to a level says so after its name on the idle screen, `to server`, `end to end` or `verified`, and in its Settings Status, `Registered, To server`, `Registered, End to end`, `Registered, Verified`.
+- **A call ended** by these rules says why: **Not end to end**, **Not verified**, **Code check failed** (also for a certificate the far end's SDP or identity did not match), or **Not ready: random seed not saved yet** for a call an account held to end to end cannot make or take until the phone's random numbers are seeded.
+- **Early media** (a 183 with audio) is not played on a Verified account: it comes from whoever the server chooses and can never be verified. Its audio starts at the answer, and its 60 s run from there.
 - A restarted shell picks the state back up from t48ctrl's catch-up.
 
 ![The code, with Confirm](img/phone-in-call-e2e-code.png) ![Verified](img/phone-in-call-e2e-verified.png)
@@ -77,7 +79,7 @@ After the DTLS handshake, the two phones run a short exchange inside the DTLS co
 
 ![No code from the far end](img/phone-in-call-e2e-no-code.png) ![Ended, not verified in time](img/phone-call-not-verified.png)
 
-![An account held to end to end](img/phone-idle-e2e.png)
+![An account held to end to end](img/phone-idle-e2e.png) ![Not ready: random seed not saved yet](img/phone-call-not-ready.png)
 
 ![On the T46S: the code, Confirm on the third key](img/t46s-in-call-e2e-code.png) ![Verified](img/t46s-in-call-e2e-verified.png)
 
@@ -102,7 +104,7 @@ Per account under Advanced, on the phone and the web setup page (`quantum_safe_o
 | `e2e` | DTLS 1.3 with an ML-KEM group, over a quantum-safe connection to the server | DTLS 1.2 or a classic group, before any audio flows: `refused,DTLSv1.2`; and what To server refuses |
 | `verified` | the same, verified by a remembered key, or confirmed within 60 s | as `e2e`; and a call not verified 60 s after it was answered is ended, whatever its DTLS has done: `refused,not verified` |
 
-Either makes SRTP DTLS-SRTP, and ends a call whose code fails (above). The 60 s run from the answer, or from early media (183) if that comes first. A first call cannot be verified before it starts, so `verified` gives the two people a minute to read the code; a known contact is verified before the first word.
+Either makes SRTP DTLS-SRTP, and ends a call whose code fails (above). The 60 s run from the answer; a Verified account plays no early media. A first call cannot be verified before it starts, so `verified` gives the two people a minute to read the code; a known contact is verified before the first word.
 
 ## Events and commands
 
@@ -210,5 +212,6 @@ About 120 KB more heap in a call. The handshake took 16 ms on a Cortex-A72 and a
 
 ## What's next
 
-1. Perhaps: start the calling phone's DTLS listener with the offer, to save the lost first second.
-2. Perhaps: a call with Firefox, which does DTLS 1.3 with ML-KEM but not the code, so it would show as end to end, not verified. It needs SIP over WebSocket on the test server.
+1. On the phone and the web setup page: the phone's own identity fingerprint, and the remembered keys, each with Forget.
+2. Perhaps: start the calling phone's DTLS listener with the offer, to save the lost first second.
+3. Perhaps: a call with Firefox, which does DTLS 1.3 with ML-KEM but not the code, so it would show as end to end, not verified. It needs SIP over WebSocket on the test server.

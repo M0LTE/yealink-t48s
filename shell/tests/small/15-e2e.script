@@ -7,7 +7,7 @@ wait 1500
 waitstate reg ok 3000
 run sh -c "echo tls X25519MLKEM768 > simdata/sip.sock.cmd"
 waitstate pq.1 verified 3000
-expectstate acct.line example.org:_verified_only
+expectstate acct.line example.org:_verified
 wait 200
 shot shots/t46s-idle-e2e.png
 key 1

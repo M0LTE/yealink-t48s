@@ -65,7 +65,7 @@ struct call {
     int key_changed;           /* the far end's key is not the one remembered */
     char sas[8];               /* the code, once both sides have it */
     char sas_fail[24];         /* why there is no code: mismatch, withheld, unacknowledged, none, ... */
-    char e2e_refused[32];      /* what the call ended with when t48e2e ended it */
+    char e2e_refused[48];      /* what the call ended with when t48e2e ended it */
     long long t_established;
     long long fwd_at;          /* ringing: when No answer forwarding sends it on, 0 never */
     int redirects;             /* out: how many times the far end has forwarded it (3xx) */
@@ -976,6 +976,9 @@ void phone_sip_response(const char *token, int ok, const char *data)
     if (!strcmp(token, "dial") && P.st == PH_OUTGOING && P.c.pq_refused) {
         /* t48pq refused the call before its INVITE was made (docs/sip.md#quantum-safe) */
         finish("Not quantum-safe", NULL, T48AC_TONE_ERROR);
+    } else if (!strcmp(token, "dial") && P.st == PH_OUTGOING && P.c.e2e_refused[0]) {
+        /* t48e2e refused it before it was made: no seeded random numbers yet (docs/e2e.md) */
+        finish(P.c.e2e_refused, NULL, T48AC_TONE_ERROR);
     } else if (!strcmp(token, "dial") && P.st == PH_OUTGOING && !P.c.id[0]) {
         finish("Call failed", "Invalid number", T48AC_TONE_ERROR);
     } else if ((!strcmp(token, "hold") || !strcmp(token, "resume")) && !P.o_st) {
@@ -1053,7 +1056,9 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         data = data ? data + 1 : "";
         t48_json_str(t48_json_get(j, e, "id"), e, id, sizeof id);
         c = !id[0] ? NULL : !strcmp(id, P.c.id) ? &P.c : !strcmp(id, P.o.id) ? &P.o : NULL;
-        if (!c) return;
+        /* refused before the call had an id: the one being made from this account */
+        if (!id[0] && P.st == PH_OUTGOING && !P.c.answered && !P.c.id[0] && P.c.acct == acct) c = &P.c;
+        if (!c) { logmsg("phone: end to end: %s", what); return; }
         if (!strncmp(what, "e2e,", 4)) { if (c->e2e < 2) c->e2e = 2; }
         else if (!strncmp(what, "classic,", 8)) { c->e2e = 1; c->sas[0] = 0; }
         else if (!strncmp(what, "verified,", 9)) c->e2e = 3;
@@ -1064,9 +1069,12 @@ void phone_sip_event(const char *type, const char *j, const char *e)
             /* we have the code but the far end never said it has ours: a remembered key still stands */
             if (strcmp(data, "unacknowledged") && c->e2e == 3) c->e2e = 2;
         } else if (!strncmp(what, "refused,", 8)) {
+            /* a certificate that is not the far end's own is as suspicious as a code that fails */
             snprintf(c->e2e_refused, sizeof c->e2e_refused, "%s",
                      !strcmp(data, "not verified") ? "Not verified" :
-                     !strncmp(data, "code", 4) ? "Code check failed" : "Not end to end");
+                     !strncmp(data, "random seed", 11) ? "Not ready: random seed not saved yet" :
+                     !strncmp(data, "code", 4) || !strncmp(data, "certificate", 11) || !strcmp(data, "not its identity") ||
+                     !strcmp(data, "no certificate") ? "Code check failed" : "Not end to end");
         }
         logmsg("phone: end to end: %s", what);
         changed();
@@ -2124,9 +2132,8 @@ static int e2e_line(int cx, int y, int maxw, int small)
     const char *warn = NULL;
 
     if (!call_e2e(c) && !c->sas_fail[0]) return 0;
-    if (sas_suspicious(c)) warn = small ? "Code check failed" : "Code check failed: someone may be in the middle";
-    else if (c->key_changed && call_e2e(c) == 2)
-        warn = small ? "Key changed" : "Key changed (restore, reset or new phone?): compare the code";
+    if (sas_suspicious(c)) warn = small ? "Code check failed" : "Code check failed: possible eavesdropper";
+    else if (c->key_changed && call_e2e(c) == 2) warn = small ? "Key changed" : "Key changed: compare the code";
     if (small) {
         if (warn && c->sas[0] && !sas_suspicious(c)) snprintf(b, sizeof b, "%s: code %s", warn, c->sas);
         else if (warn) snprintf(b, sizeof b, "%s", warn);
@@ -2726,7 +2733,7 @@ static void acct_status(int i, char *out, size_t n, uint32_t *colour, const char
     *colour = C_DIM;
     if (acct_pq_bad(i)) { snprintf(out, n, "%s: not quantum-safe", name); *colour = C_BAD; }
     else if (A[i].reg == REG_OK && A[i].tlspq && A[i].pq_ready)
-        snprintf(out, n, "%s: %s", name, A[i].pq_level == 3 ? "verified only" : A[i].pq_level == 2 ? "end to end only" : "quantum-safe"),
+        snprintf(out, n, "%s: %s", name, A[i].pq_level == 3 ? "verified" : A[i].pq_level == 2 ? "end to end" : "to server"),
             *colour = C_GOOD;
     else if (A[i].reg == REG_OK) { snprintf(out, n, "%s", name); *colour = C_GOOD; }
     else if (A[i].reg == REG_FAIL) { snprintf(out, n, "%s: not registered", name); *colour = C_BAD; }

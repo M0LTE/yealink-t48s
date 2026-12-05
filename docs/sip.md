@@ -161,7 +161,7 @@ A custom `/data/local/sip/config` gets the line too: `t48-sip` takes any `filter
 
 When an account is changed in Settings, `t48-apply sip` kills baresip and starts `t48-sip` again a second later. `t48-sip` keeps its process number in the run directory and waits (up to five seconds) for an old baresip to let go of the SIP port before starting the new one.
 
-The config is [`sip/config/config`](../sip/config/config), installed as `/usr/share/t48/sip/config`; `/data/local/sip/config` replaces it. No credentials are in the repository; the test's passwords are made up for the throwaway registrar.
+The config is [`sip/config/config`](../sip/config/config), installed as `/usr/share/t48/sip/config`; `/data/local/sip/config` replaces it. Whichever is used, `t48-sip` puts in each module an account needs (`srtp.so`, `t48e2e.so`, `t48pq.so`) and turns an older copy's `dtls_srtp.so` into `t48e2e.so`, so a config kept from before cannot leave an account on plain RTP ([e2e.md](e2e.md#the-call)). No credentials are in the repository; the test's passwords are made up for the throwaway registrar.
 
 ## Interoperability
 
@@ -227,7 +227,7 @@ Per account, under Advanced (phone and web setup), **off by default**: most prov
 OpenSSL 3.6 offers the post-quantum hybrid X25519MLKEM768 first in every TLS 1.3 handshake, so a TLS account already uses it with a server that has it. What the phone can vouch for is its own leg, to its server; past the server is the server's business.
 
 - **What counts.** A call is quantum-safe to the server when its SIP came over a TLS 1.3 connection whose key exchange is post-quantum (an ML-KEM hybrid such as X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024, or ML-KEM alone) and its audio is SDES-SRTP, whose keys travel in the SDP, inside that connection. DTLS-SRTP does not count: baresip's is DTLS 1.2 with a classic key exchange. End to end (DTLS 1.3 with ML-KEM, OpenSSL 4.1) is a later step.
-- **Before a call.** An account registered over such a connection, with SRTP Compulsory or Quantum-safe only, says so after its name on the idle screen (`1001: quantum-safe`), and its Status in Settings is `Registered, quantum-safe`. That is the registration's path to the server. With Quantum-safe only every call takes it or is refused; with SRTP Compulsory alone, a call to an address elsewhere may not, and the call screen says what each call is. With SRTP Optional a call can still be plain, so the account says nothing.
+- **Before a call.** An account registered over such a connection, with SRTP Compulsory or Quantum-safe only, says so after its name on the idle screen (`1001: to server`), and its Status in Settings is `Registered, To server`, the level's name ([e2e.md](e2e.md#on-the-screen) has the others). That is the registration's path to the server. With Quantum-safe only every call takes it or is refused; with SRTP Compulsory alone, a call to an address elsewhere may not, and the call screen says what each call is. With SRTP Optional a call can still be plain, so the account says nothing.
 - **During a call:** **Quantum-safe to server**, a lamp and words beside Encrypted, on both models. On the T46S, where the two do not fit, it stands alone: it means encrypted too.
 - **The log** names each TLS connection's key exchange, whatever the setting: `t48pq: TLS to sip.example.com (192.0.2.10:5061): X25519MLKEM768, quantum-safe`.
 

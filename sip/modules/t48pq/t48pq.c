@@ -71,7 +71,10 @@
 #define EKEYREJECTED EPROTO
 #endif
 
-enum { RECHECK_MS = 1000 };
+enum {
+	RECHECK_MS = 1000,
+	RECHECK_E2E_MS = 15000,     /* DTLS 1.3 on the phone, and a lost packet */
+};
 
 /* a call to hang up, or to look at again, once the event that found it is
  * over: hanging up inside an event would free the call under its emitter */
@@ -111,7 +114,10 @@ static bool e2e_mode(const struct ua *ua)
 	const char *x = ua ? account_extra(ua_account(ua)) : NULL;
 	const char *m = ua ? account_mediaenc(ua_account(ua)) : NULL;
 
+	/* the module itself must be there: an account names its mediaenc
+	   whether or not it loaded, and without it calls go out plain */
 	return x && m && !strcmp(m, "t48e2e") &&
+		menc_find(baresip_mencl(), "t48e2e") &&
 		(strstr(x, ",e2e,") || strstr(x, ",e2e-verified") ||
 		 (strlen(x) >= 4 && !strcmp(x + strlen(x) - 4, ",e2e")));
 }
@@ -536,11 +542,11 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		else if (!media_ok(ua))
 			refuse_call(call, media_why(ua));
 		else {
-			/* end to end: DTLS may take longer than a second on
-			   the phone, and t48e2e holds the audio back */
-			if (!e2e_mode(ua) &&
-			    !stream_is_secure(audio_strm(call_audio(call))))
-				later_add(call, NULL, RECHECK_MS);
+			/* end to end: DTLS takes longer than a second on the
+			   phone when a packet is lost; looked at all the same */
+			if (!stream_is_secure(audio_strm(call_audio(call))))
+				later_add(call, NULL, e2e_mode(ua) ?
+					  RECHECK_E2E_MS : RECHECK_MS);
 			if (limited(call)) {
 				warning("t48pq: %s: call %s: the server did"
 					" not Record-Route; no hold or"
