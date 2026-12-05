@@ -240,7 +240,8 @@ The shell learns all this from t48ctrl's events ([Control interface](#control-in
 | Registration | X25519MLKEM768, the ML-DSA chain checked; the idle screen said `PQ test: quantum-safe` |
 | A call to the echo bot, and a call in from a softphone account | SRTP, Encrypted and Quantum-safe to server; audio both ways |
 | A real provider over TLS, Quantum-safe only off | x25519, so nothing said, as before |
-| Quantum-safe only, the server restricted to x25519 and P-256 | refused after the handshake (`10.45.0.147 chose x25519, not quantum-safe; connection refused`); `PQ test: not quantum-safe` in red; a call from it showed Not quantum-safe and sent nothing. Still so after baresip and the shell restarted |
+| Quantum-safe only, the server restricted to x25519 and P-256 | refused after the handshake, before anything was sent; `PQ test: not quantum-safe` in red; a call from it showed Not quantum-safe and sent nothing. Still so after baresip and the shell restarted (that build refused the connection; this one refuses each request on it) |
+| The build after review, a call to the echo bot | Encrypted and Quantum-safe to server, audio both ways |
 
 ![On the phone: the account, then refused](img/quantum-safe-on-phone-accounts.png) ![A call to the echo bot](img/quantum-safe-on-phone-call.png)
 
