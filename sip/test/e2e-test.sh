@@ -36,7 +36,9 @@
 #      only RTCP's finishes: nothing flows; no rtcp-mux; and attackers, by
 #      t48e2e_test_attack: a different certificate on RTCP, a fingerprint
 #      not in the SDP, a nonce withheld, a commitment changed, a second
-#      DTLS connection; and an identity key that cannot be read
+#      DTLS connection; DTLS from a stranger before the answer, too much
+#      of it, and held by a DTLS client; and an identity key that cannot
+#      be read
 #
 #   sip/test/e2e-test.sh        in the sip/Dockerfile container, after
 #                               sip/build.sh and TARGET=host sip/build.sh.
@@ -180,9 +182,9 @@ call() {
 if on 1 || on 2; then
 kam_start
 echo "== 1. a first call: end to end, a code to read out, confirmed"
-call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm sync tones
+call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm sync tones timing first-hello
 echo "== 2. the next call: verified by the remembered keys"
-call again "srtp=dtls" "srtp=dtls" e2e remembered same-code tones
+call again "srtp=dtls" "srtp=dtls" e2e remembered same-code tones timing first-hello
 kam_stop
 fi
 
@@ -223,14 +225,14 @@ fi
 if on 6 && command -v qemu-arm >/dev/null && [ -x "$ARM_BARESIP" ]; then
     echo "== 6. the ARM binary under qemu-arm"
     ALICE_BIN=$ARM_BARESIP
-    call arm "srtp=dtls" "srtp=dtls" e2e same-code tones
+    call arm "srtp=dtls" "srtp=dtls" e2e same-code tones timing first-hello
     ALICE_BIN=
     grep -h "handshake" $W/arm-alice.log | sed "s/.*t48e2e:/  log: t48e2e:/"
 fi
 if on 7 && [ -x "$STOCK_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
     echo "== 7. an older phone, with baresip's dtls_srtp"
     BOB_BIN=$STOCK_BARESIP BOB_SIP=$STOCK_SIP
-    call stock "srtp=dtls" "srtp=dtls" alice-classic tones
+    call stock "srtp=dtls" "srtp=dtls" alice-classic tones timing first-hello
     call stock-refused "quantum_safe_only=e2e" "srtp=dtls" refused=DTLSv1.2 no-secure
     BOB_BIN= BOB_SIP=
 fi
@@ -238,7 +240,7 @@ if on 7 && [ -x "$STOCK41_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
     echo "== 7. the same, built on OpenSSL 4.1: DTLS 1.3, and it is shown the P-256 certificate"
     BOB_BIN=$STOCK41_BARESIP BOB_SIP=$STOCK_SIP
     rm -rf $W/alice-e2e
-    call stock41 "srtp=dtls" "srtp=dtls" alice-e2e sas-failed=none confirm-refused tones
+    call stock41 "srtp=dtls" "srtp=dtls" alice-e2e sas-failed=none confirm-refused tones timing first-hello
     BOB_BIN= BOB_SIP=
     # a server that strips a=t48e2e-fingerprint and puts in the middle a
     # DTLS-SRTP stack without the code (the stock build): on a first call it
@@ -305,6 +307,17 @@ BOB_CFG='t48e2e_test_attack\trehandshake'
 call rehandshake "srtp=dtls" "srtp=dtls" e2e same-code stays tones "once=audio RTP: SRTP"
 grep -q "test: a second DTLS connection" $W/rehandshake-bob.log && pass "bob tried a second connection" ||
     fail "bob tried a second connection"
+BOB_CFG=
+# DTLS before the answer from a stranger, who sprays every port of alice's
+# range from another address: dropped, and bob's own ClientHello still
+# taken at once; more than 8 datagrams, or 16 KB, are not held (bob's
+# ClientHello then waits for its resend); and alice as the DTLS client
+# (bob answers passive) drops what she held
+call early-stray "srtp=dtls" "srtp=dtls" e2e tones spray=1,100 first-hello early=1+,1,0
+call early-full "srtp=dtls" "srtp=dtls" e2e tones spray=9,100 early=0,8,2+
+call early-bytes "srtp=dtls" "srtp=dtls" e2e tones spray=3,6000 first-hello early=1+,2,1
+BOB_CFG='t48e2e_test_attack\tpassive'
+call early-client "srtp=dtls" "srtp=dtls" e2e tones spray=2,100 early-client=2
 BOB_CFG=
 # a far end that names its ML-DSA identity and shows the P-256 certificate
 BOB_CFG='t48e2e_test_attack\tshowp256'
