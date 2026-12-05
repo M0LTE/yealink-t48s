@@ -20,7 +20,12 @@ SOCKET.cmd is done and the file removed:
                               refused WHY (and the call ends); _ in DETAIL is a space
     e2erefuse WHY             t48e2e refuses the next call dialled before it is made (an account
                               event, then the dial fails), as with no seeded random numbers
-The command e2e_confirm CALL-ID is answered as t48e2e does: verified,confirmed."""
+    identity HEX|none         this phone's identity fingerprint (e2e_identity)
+    key CONTACT FP WHEN       a remembered key, as the store has it (e2e_keys); WHEN - for none
+    keymany N                 N remembered keys, sip:k0@example.org to sip:k(N-1)@example.org
+    keysreset                no remembered keys
+The command e2e_confirm CALL-ID is answered as t48e2e does: verified,confirmed. So are
+e2e_keys, e2e_identity and e2e_forget, from what identity, key and keysreset have set."""
 import json
 import os
 import select
@@ -42,6 +47,8 @@ tls = {}        # tlsgroup and tlspq of registrations and calls, once "tls" has 
 pqrefused = None
 e2erefuse = None
 serial = 0
+keys = []       # [contact, fingerprint's first 16 hex digits, when or "-"], oldest first
+identity = ""   # this phone's identity fingerprint, or none yet
 
 
 def send(c, **kw):
@@ -104,6 +111,18 @@ while True:
                         send(c, type="MODULE", **dict(call, param="t48pq,unsafe,UDP"))
                 elif words and words[0] == "e2erefuse":
                     e2erefuse = " ".join(words[1:]).replace("_", " ")
+                elif words and words[0] == "identity":
+                    identity = "" if len(words) < 2 or words[1] == "none" else words[1]
+                elif words and words[0] == "keysreset":
+                    keys.clear()
+                elif words and words[0] == "keymany":
+                    n = int(words[1]) if len(words) > 1 else 0
+                    keys[:] = [[f"sip:k{i}@example.org", f"{i:016x}"[:16], "-"] for i in range(n)]
+                elif words and words[0] == "key":
+                    contact, fp = words[1], words[2]
+                    when = words[3] if len(words) > 3 else "-"
+                    keys[:] = [k for k in keys if k[0] != contact]
+                    keys.append([contact, fp, when])
                 elif words and words[0] == "e2e":
                     detail = " ".join(words[2:]).replace("_", " ")
                     for call in calls.values():
@@ -136,6 +155,25 @@ while True:
                     send(c, event=True, type="MODULE", accountaor=aors[0], param=f"t48e2e,refused,{e2erefuse}")
                     send(c, response=True, ok=False, token=msg.get("token", ""), data="Permission denied")
                     e2erefuse = None
+                    continue
+                if what in ("e2e_keys", "e2e_identity", "e2e_forget"):
+                    ok, data = True, ""
+                    if what == "e2e_keys":
+                        data = ";".join(f"{k[0]} {k[1]} {k[2]}" for k in reversed(keys))
+                    elif what == "e2e_identity":
+                        data = f"made {identity}" if identity else "none"
+                    elif arg == "all":
+                        keys.clear()
+                        data = "forgotten"
+                    else:
+                        found = [k for k in keys if k[0] == arg]
+                        if found:
+                            keys[:] = [k for k in keys if k[0] != arg]
+                            data = "forgotten"
+                        else:
+                            ok, data = False, "no such key"
+                    send(c, response=True, ok=ok, token=msg.get("token", ""), data=data)
+                    print(f"fakesip: {what} {arg}", file=sys.stderr, flush=True)
                     continue
                 send(c, response=True, ok=True, token=msg.get("token", ""), data="")
                 print(f"fakesip: {what} {arg}", file=sys.stderr, flush=True)

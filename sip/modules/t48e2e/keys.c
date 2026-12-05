@@ -12,6 +12,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <openssl/bn.h>
 #include <openssl/pem.h>
@@ -315,6 +316,23 @@ static int unhex(const char *s, uint8_t fp[32])
 }
 
 
+/* one line of the file: contact, type, 64 hex digits, and the date if the
+ * line has one (a line from before dates has not) */
+static int parse_line(const char *line, struct keys_peer *p)
+{
+	char contact[256], type[16], hex[80];
+	long long when = 0;
+	int n = sscanf(line, "%255s %15s %79s %lld", contact, type, hex, &when);
+
+	if (n < 3 || strcmp(type, KEYS_TYPE) || strlen(hex) != 64 ||
+	    unhex(hex, p->fp))
+		return EINVAL;
+	snprintf(p->contact, sizeof(p->contact), "%s", contact);
+	p->when = n >= 4 && when > 0 ? when : 0;
+	return 0;
+}
+
+
 /* the ML-DSA-65 fingerprint remembered for a person: 0, or ENOENT */
 int keys_lookup(const char *dir, const char *contact, uint8_t fp[32])
 {
@@ -340,15 +358,38 @@ int keys_lookup(const char *dir, const char *contact, uint8_t fp[32])
 }
 
 
-/* remember a person's ML-DSA-65 fingerprint, in place of any before; the
- * oldest line goes when the file is full */
-int keys_remember(const char *dir, const char *contact, const uint8_t fp[32])
+/* add to a buffer that grows as the file does */
+static int append(char **out, size_t *cap, size_t *len, const char *s, size_t n)
 {
-	char file[512], line[600];
+	if (*len + n > *cap) {
+		size_t want = *cap;
+		char *grown;
+
+		while (want < *len + n)
+			want *= 2;
+		grown = realloc(*out, want);
+		if (!grown)
+			return ENOMEM;
+		*out = grown;
+		*cap = want;
+	}
+	memcpy(*out + *len, s, n);
+	*len += n;
+	return 0;
+}
+
+
+/* remember a person's ML-DSA-65 fingerprint, in place of any before; the
+ * oldest line goes when the file is full. A line from before dates, which
+ * has no fourth field, is read as it is. */
+int keys_remember_at(const char *dir, const char *contact, const uint8_t fp[32],
+		     long long when)
+{
+	char file[512], line[600], whenbuf[24], hex[65];
 	size_t clen = strlen(contact), cap = 4096, len = 0, kept = 0;
-	char *out, *grown;
+	char *out;
 	FILE *f;
-	int i, err;
+	int i, err, wl = 0;
 
 	if (path(file, sizeof(file), dir, "peers"))
 		return ENAMETOOLONG;
@@ -363,22 +404,13 @@ int keys_remember(const char *dir, const char *contact, const uint8_t fp[32])
 			continue;           /* cut short: dropped */
 		if (!strncmp(line, contact, clen) && line[clen] == ' ')
 			continue;           /* the old one */
-		if (len + l + 1 > cap) {
-			grown = realloc(out, cap * 2);
-			if (!grown) {
-				fclose(f);
-				free(out);
-				return ENOMEM;
-			}
-			out = grown;
-			cap *= 2;
-		}
-		memcpy(out + len, line, l);
-		len += l;
+		if ((err = append(&out, &cap, &len, line, l)))
+			goto out;
 		kept++;
 	}
 	if (f)
 		fclose(f);
+	f = NULL;
 	/* full: the first line is the oldest */
 	while (kept >= KEYS_MAX_PEERS) {
 		char *nl = memchr(out, '\n', len);
@@ -388,28 +420,106 @@ int keys_remember(const char *dir, const char *contact, const uint8_t fp[32])
 		len -= cut;
 		kept--;
 	}
-	if (len + clen + sizeof(KEYS_TYPE) + 66 + 1 > cap) {
-		grown = realloc(out, len + clen + sizeof(KEYS_TYPE) + 67);
-		if (!grown) {
-			free(out);
-			return ENOMEM;
-		}
-		out = grown;
-	}
-	memcpy(out + len, contact, clen);
-	len += clen;
-	out[len++] = ' ';
-	memcpy(out + len, KEYS_TYPE, sizeof(KEYS_TYPE) - 1);
-	len += sizeof(KEYS_TYPE) - 1;
-	out[len++] = ' ';
 	for (i = 0; i < 32; i++) {
 		static const char hx[] = "0123456789abcdef";
 
-		out[len++] = hx[fp[i] >> 4];
-		out[len++] = hx[fp[i] & 15];
+		hex[2 * i] = hx[fp[i] >> 4];
+		hex[2 * i + 1] = hx[fp[i] & 15];
 	}
-	out[len++] = '\n';
-	err = save(dir, "peers", out, len, false);
+	hex[64] = '\0';
+	if (when > 0)
+		wl = snprintf(whenbuf, sizeof(whenbuf), "%lld", when);
+	err = append(&out, &cap, &len, contact, clen);
+	if (!err)
+		err = append(&out, &cap, &len, " " KEYS_TYPE " ", 1 +
+			     sizeof(KEYS_TYPE) - 1 + 1);
+	if (!err)
+		err = append(&out, &cap, &len, hex, 64);
+	if (!err && wl > 0) {
+		err = append(&out, &cap, &len, " ", 1);
+		if (!err)
+			err = append(&out, &cap, &len, whenbuf, (size_t)wl);
+	}
+	if (!err)
+		err = append(&out, &cap, &len, "\n", 1);
+	if (!err)
+		err = save(dir, "peers", out, len, false);
+ out:
+	if (f)
+		fclose(f);
 	free(out);
 	return err;
+}
+
+
+int keys_remember(const char *dir, const char *contact, const uint8_t fp[32])
+{
+	return keys_remember_at(dir, contact, fp, (long long)time(NULL));
+}
+
+
+/* the people remembered, in the file's order (the oldest first) */
+int keys_list(const char *dir, struct keys_peer *out, int max)
+{
+	char file[512], line[600];
+	FILE *f;
+	int n = 0;
+
+	if (path(file, sizeof(file), dir, "peers"))
+		return -ENAMETOOLONG;
+	f = fopen(file, "r");
+	if (!f)
+		return errno == ENOENT ? 0 : -errno;
+	while (n < max && fgets(line, sizeof(line), f))
+		if (!parse_line(line, &out[n]))
+			n++;
+	fclose(f);
+	return n;
+}
+
+
+/* forget one person: the rest of the file is kept as it is */
+int keys_forget(const char *dir, const char *contact)
+{
+	char file[512], line[600];
+	size_t clen = strlen(contact), cap = 4096, len = 0;
+	char *out;
+	FILE *f;
+	int err = 0;
+	bool found = false;
+
+	if (path(file, sizeof(file), dir, "peers"))
+		return ENAMETOOLONG;
+	f = fopen(file, "r");
+	if (!f)
+		return ENOENT;
+	out = malloc(cap);
+	if (!out) {
+		fclose(f);
+		return ENOMEM;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		size_t l = strlen(line);
+
+		if (!strncmp(line, contact, clen) && line[clen] == ' ') {
+			found = true;
+			continue;
+		}
+		if ((err = append(&out, &cap, &len, line, l)))
+			break;
+	}
+	fclose(f);
+	if (!err && found)
+		err = save(dir, "peers", out, len, false);
+	else if (!err)
+		err = ENOENT;
+	free(out);
+	return err;
+}
+
+
+/* forget everyone: an empty file, written as the others are */
+int keys_forget_all(const char *dir)
+{
+	return save(dir, "peers", "", 0, false);
 }

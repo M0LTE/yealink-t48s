@@ -330,6 +330,9 @@ const char *settings_state(const char *key);
 int settings_type(const char *text);         /* the simulator's "type": into the open keyboard; -1 if none */
 const char *settings_tz(void);               /* the TZ string for the zone in the store */
 void settings_reload(void);                  /* the store changed under the screens: time zone, and the page showing */
+void settings_sip_result(const char *token, int ok, const char *data);   /* an answer the Remembered keys page asked for */
+void settings_sip_ready(void);               /* baresip's control socket is back */
+void settings_sip_lost(void);                /* and it has gone */
 void settings_open_page(const char *name);   /* "update" or "apps": that page, from a notice on the home screen */
 void settings_update_watch(long long now);   /* once a second: what the daily check found */
 const char *settings_update_notice(void);    /* "Update available" for the home screen, or "" */

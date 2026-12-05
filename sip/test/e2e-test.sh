@@ -12,7 +12,10 @@
 #   0. the code and the key store on their own (e2e-unit.c)
 #   1. alice and bob, srtp=dtls: DTLS 1.3, X25519MLKEM768, the same code,
 #      tones both ways; both confirm it
-#   2. again: verified at once by the remembered keys
+#   2. again: verified at once by the remembered keys. Then the list and
+#      this phone's identity through t48e2e's commands; forget one key and
+#      the next call is a first call again; forget all of them and both
+#      sides start over
 #   3. the server sends alice's call to mallory, who calls bob as alice:
 #      each side's code differs, and both warn that the key changed. And the
 #      same with keys nobody remembers: the codes still differ
@@ -185,6 +188,12 @@ echo "== 1. a first call: end to end, a code to read out, confirmed"
 call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm sync tones timing first-hello
 echo "== 2. the next call: verified by the remembered keys"
 call again "srtp=dtls" "srtp=dtls" e2e remembered same-code tones timing first-hello
+echo "== 2b. the list, forgetting one, and a first call again"
+call keys-forget-one "srtp=dtls" "srtp=dtls" keys-list forget-one e2e alice-new bob-remembered same-code confirm
+call keys-remembered "srtp=dtls" "srtp=dtls" e2e remembered same-code
+echo "== 2c. forgetting all of them"
+call keys-forget-all "srtp=dtls" "srtp=dtls" keys-list forget-all e2e new same-code confirm
+call keys-remembered-again "srtp=dtls" "srtp=dtls" e2e remembered same-code
 kam_stop
 fi
 

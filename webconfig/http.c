@@ -69,7 +69,8 @@ struct options opt = {
     .web = "/run/t48-web",
 };
 struct web_options wopt = {.iface = "eth0", .port = 80, .appcmd = "/usr/bin/t48-app", .keep = "/data/access",
-                           .update = "/usr/bin/t48-update", .restart = "/sbin/reboot"};
+                           .update = "/usr/bin/t48-update", .restart = "/sbin/reboot",
+                           .sip = "/run/t48-sip/ctrl.sock"};
 
 static volatile sig_atomic_t stopping;
 static int stop_soon;
@@ -1011,10 +1012,11 @@ static int usage(void)
         "  --access DIR       where t48-access leaves its status file (%s)\n"
         "  --keys DIR         where t48-access keeps the keys that can log in (%s)\n"
         "  --run DIR          where this leaves its status file for the shell (%s)\n"
+        "  --sip SOCKET       baresip's control socket (%s)\n"
         "It runs only while \"web=on\" is in the settings file \"access\": the owner turns\n"
         "it on at the phone's screen (Settings, Access).\n",
         wopt.iface, wopt.port, opt.config, opt.state, opt.apps, opt.data, opt.apply, wopt.appcmd, wopt.update, wopt.restart,
-        opt.access, wopt.keep, opt.web);
+        opt.access, wopt.keep, opt.web, wopt.sip);
     return 2;
 }
 
@@ -1027,7 +1029,7 @@ int main(int argc, char **argv)
                            !strcmp(argv[i], "--apply") ? &opt.apply : !strcmp(argv[i], "--app") ? &wopt.appcmd :
                            !strcmp(argv[i], "--access") ? &opt.access : !strcmp(argv[i], "--keys") ? &wopt.keep :
                            !strcmp(argv[i], "--run") ? &opt.web : !strcmp(argv[i], "--update") ? &wopt.update :
-                           !strcmp(argv[i], "--restart") ? &wopt.restart : NULL;
+                           !strcmp(argv[i], "--restart") ? &wopt.restart : !strcmp(argv[i], "--sip") ? &wopt.sip : NULL;
         if (!strcmp(argv[i], "--port") && i + 1 < argc) { wopt.port = atoi(argv[++i]); continue; }
         if (!dst || i + 1 >= argc) return usage();
         *dst = argv[++i];

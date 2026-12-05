@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Remembered keys (docs/e2e.md): Settings, Accounts, Advanced, Remembered keys lists the
+# people whose code was confirmed, with the first 16 hex digits of each key's fingerprint and
+# the date, and this phone's own fingerprint. Forget one asks first; Forget all asks first.
+# The list and the forgetting are t48e2e's, through its own commands.
+wait 300
+waitstate reg ok 3000
+run sh -c "echo keysreset > simdata/sip.sock.cmd"
+wait 300
+run sh -c "echo key sip:1002@example.org 3f2a9c0177de0b4e 1765022400 > simdata/sip.sock.cmd"
+wait 300
+run sh -c "echo key sip:1003@example.org 0123456789abcdef - > simdata/sip.sock.cmd"
+wait 300
+# ---- no identity yet ----
+key down
+expect settings
+key ok
+expectstate settings.page accounts
+key down
+key down
+expectstate settings.row Advanced
+key ok
+expectstate settings.page advanced
+key down
+key down
+key down
+key down
+expectstate settings.row Remembered_keys
+key ok
+expectstate settings.page e2ekeys
+wait 500
+expectstate settings.row 1003@example.org
+expectstate settings.value 0123_4567_89ab_cdef
+key up
+key up
+key up
+expectstate settings.row This_phone's_key
+expectstate settings.value Not_made_yet
+# ---- the identity is made: back in, and it is there ----
+key x
+expectstate settings.page advanced
+run sh -c "echo identity 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef > simdata/sip.sock.cmd"
+wait 300
+key ok
+expectstate settings.page e2ekeys
+wait 500
+expectstate settings.row 1003@example.org
+key down
+expectstate settings.row 1002@example.org
+expectstate settings.value 3f2a_9c01_77de_0b4e
+expectstate settings.sub 6_Dec_2025
+key down
+expectstate settings.row Forget_all_keys
+key up
+key up
+key up
+expectstate settings.row This_phone's_key
+expectstate settings.value 0123_4567_89ab_cdef
+wait 300
+shot shots/phone-settings-e2e-keys.png
+# ---- forget one, after a question ----
+key down
+key down
+expectstate settings.row 1002@example.org
+key ok
+expectstate overlay.title Forget_the_key_for_1002@example.org?
+wait 300
+shot shots/phone-settings-e2e-forget.png
+key ok
+wait 500
+expectstate settings.rows 5
+expectstate settings.row 1003@example.org
+key down
+expectstate settings.row Forget_all_keys
+# ---- forget all, after a question ----
+key ok
+expectstate overlay.title Forget_all_keys?
+expectstate overlay.text The_next_call_to_each_is_a_first_call
+key ok
+wait 500
+expectstate settings.value No_remembered_keys
+shot shots/phone-settings-e2e-keys-empty.png

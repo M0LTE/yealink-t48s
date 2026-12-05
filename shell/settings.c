@@ -30,27 +30,30 @@
 #include "names.h"
 #include "dialplan.h"
 #include "certs.h"
+#include "e2ekeys.h"
 
 #ifndef T48_VERSION
 #define T48_VERSION "development build"
 #endif
 
 enum page { P_ROOT, P_ACCOUNTS, P_SIP, P_SIPADV, P_CODECS, P_NET, P_TIME, P_TZ, P_SOUND, P_SCREEN, P_ACCESS, P_ABOUT, P_APPSETTINGS, P_APPCONF, P_STORE,
-             P_STOREAPP, P_THEME, P_UPDATE, P_INSTALL, P_ADVANCED, P_FWD, P_FEEDS, P_FEED, P_CERTS };
+             P_STOREAPP, P_THEME, P_UPDATE, P_INSTALL, P_ADVANCED, P_FWD, P_FEEDS, P_FEED, P_CERTS, P_E2EKEYS };
 static const char *const page_names[] = {"root", "accounts", "sip", "sipadvanced", "codecs", "network", "time", "timezone", "sound", "screen", "access", "about",
                                          "appsettings", "appconf", "store", "storeapp", "theme", "update", "install", "advanced", "forward",
-                                         "feeds", "feed", "certs"};
+                                         "feeds", "feed", "certs", "e2ekeys"};
 
 enum row_kind { R_MENU, R_TEXT, R_CHOICE, R_TOGGLE, R_LEVEL, R_INFO, R_NOTE, R_ACTION,
                 R_HEAD };   /* a group's name above its rows: never chosen, the keys step over it */
 enum { F_DISABLED = 1, F_PASSWORD = 2, F_DIGITS = 4, F_IP = 8, F_DANGER = 16, F_HOST = 32, F_PROXY = 64,
        F_SECONDS = 128,   /* the value is shown with " s" after it */
        F_REGINT = 256,    /* register_seconds: 0, 60 to 86400 or empty */
-       F_CODEC = 512 };   /* a row of the Codecs page: a switch that also moves up and down */
+       F_CODEC = 512,     /* a row of the Codecs page: a switch that also moves up and down */
+       F_TWOLINE = 1024 };   /* a small screen: the sub goes under the label, in the tiny face */
 enum action { A_NONE, A_SET_TZ, A_REFRESH, A_INSTALL, A_UPDATE, A_REMOVE, A_OPEN, A_APP_DEFAULTS, A_FEED_REMOVE, A_UPDATE_ALL,
               A_SSH, A_WEB, A_DOOR_OPEN, A_DOOR_SHOW, A_DOOR_CLOSE, A_FORGET_KEYS, A_ACCOUNT_REMOVE, A_SET_THEME,
               A_UPD_CHANNEL, A_UPD_CHECK, A_UPD_INSTALL, A_UPD_KERNEL, A_UPD_RESTART,
-              A_FW_BACKUP, A_FW_INSTALL, A_FW_RESTORE, A_KEYTEST, A_DND, A_CERT_REMOVE, A_INSTALL_FROM };
+              A_FW_BACKUP, A_FW_INSTALL, A_FW_RESTORE, A_KEYTEST, A_DND, A_CERT_REMOVE, A_INSTALL_FROM,
+              A_E2E_FORGET, A_E2E_FORGET_ALL, A_E2E_KEYS_OLDER, A_E2E_KEYS_NEWER };
 
 struct row {
     int kind, flags;
@@ -80,6 +83,16 @@ static struct { enum page page; char arg[64]; int sel, top; } stack[8];
 static int depth = -1;
 static int came_from_launcher;
 static char dirty[24];            /* settings file changed on this page, applied on leaving it */
+
+/* Remembered keys (docs/e2e.md): t48e2e owns the store, and answers the
+ * page's questions. 100 on a page: a page of the list at a time. */
+enum { E2E_PAGE = 100 };
+static struct e2e_key e2e_keys[E2E_KEYS_MAX];
+static int e2e_nkeys, e2e_keys_at;
+static enum { E2E_LOADING, E2E_LOADED, E2E_FAILED } e2e_keys_state;
+static char e2e_id[65];
+static enum { E2E_ID_LOADING, E2E_ID_MADE, E2E_ID_NONE, E2E_ID_BROKEN } e2e_id_state;
+static void keys_request(void);
 
 static t48_kbd kbd;
 static int kbd_open;
@@ -666,6 +679,67 @@ static void message(const char *t, const char *text)
     snprintf(ov.text, sizeof ov.text, "%s", text);
 }
 
+/* ---------- remembered keys (docs/e2e.md): asked of t48e2e ---------- */
+
+static void keys_request(void)
+{
+    if (!sipc_connected()) return;
+    sipc_cmd("e2e_keys", NULL);
+    sipc_cmd("e2e_identity", NULL);
+}
+
+static int keys_showing(void)
+{
+    return depth >= 0 && stack[depth].page == P_E2EKEYS;
+}
+
+void settings_sip_result(const char *token, int ok, const char *data)
+{
+    if (!strcmp(token, "e2e_keys")) {
+        if (ok) {
+            e2e_nkeys = e2e_keys_parse(data, e2e_keys, E2E_KEYS_MAX);
+            e2e_keys_state = E2E_LOADED;
+        } else {
+            e2e_nkeys = 0;
+            e2e_keys_state = E2E_FAILED;
+        }
+        if (keys_showing()) { rebuild(); redraw_me(); }
+    } else if (!strcmp(token, "e2e_identity")) {
+        if (ok && !strncmp(data, "made ", 5)) {
+            snprintf(e2e_id, sizeof e2e_id, "%s", data + 5);
+            e2e_id_state = E2E_ID_MADE;
+        } else if (ok && !strcmp(data, "none")) {
+            e2e_id_state = E2E_ID_NONE;
+        } else {
+            e2e_id_state = E2E_ID_BROKEN;
+        }
+        if (keys_showing()) { rebuild(); redraw_me(); }
+    } else if (!strcmp(token, "e2e_forget")) {
+        if (ok) {
+            e2e_nkeys = 0;
+            e2e_keys_state = E2E_LOADING;
+            keys_request();
+            if (keys_showing()) { rebuild(); redraw_me(); }
+        } else if (keys_showing()) {
+            message("Not forgotten", data && data[0] ? data : "No service");
+        }
+    }
+}
+
+void settings_sip_ready(void)
+{
+    if (keys_showing() && e2e_keys_state == E2E_LOADING) {
+        keys_request();
+        rebuild();
+        redraw_me();
+    }
+}
+
+void settings_sip_lost(void)
+{
+    if (keys_showing()) { rebuild(); redraw_me(); }
+}
+
 static void fw_eject(const char *done);
 
 int settings_reaped(pid_t pid, int status)
@@ -940,6 +1014,56 @@ static void build_advanced(void)
         else snprintf(v, sizeof v, "None");
         add_menu("Certificates", P_CERTS, v);
     }
+    /* end to end (docs/e2e.md): the phone's own key, and the people whose code was confirmed */
+    add_menu("Remembered keys", P_E2EKEYS, "");
+}
+
+/* the phone's own identity fingerprint, and the people remembered, each
+ * forgettable; t48e2e is the only writer of the file (docs/e2e.md) */
+static void build_e2ekeys(void)
+{
+    char fp[80], date[24], v[80];
+    snprintf(title, sizeof title, "Remembered keys");
+    add(R_HEAD, "This phone");
+    if (!sipc_connected()) snprintf(v, sizeof v, "No service");
+    else if (e2e_id_state == E2E_ID_LOADING) snprintf(v, sizeof v, "Loading");
+    else if (e2e_id_state == E2E_ID_MADE) {
+        e2e_fp_short(e2e_id, fp, sizeof fp);
+        snprintf(v, sizeof v, "%s", fp);
+    } else if (e2e_id_state == E2E_ID_NONE) snprintf(v, sizeof v, "Not made yet");
+    else snprintf(v, sizeof v, "Not usable");
+    add_info("This phone's key", v);
+    add(R_HEAD, "Remembered");
+    if (!sipc_connected()) {
+        snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "No service");
+        return;
+    }
+    if (e2e_keys_state == E2E_LOADING) {
+        snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "Loading");
+        return;
+    }
+    if (e2e_keys_state == E2E_FAILED) {
+        snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "No service");
+        return;
+    }
+    if (!e2e_nkeys) {
+        snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "No remembered keys");
+        return;
+    }
+    if (e2e_keys_at > e2e_nkeys - 1) e2e_keys_at = 0;
+    int last = e2e_keys_at + E2E_PAGE;
+    if (last > e2e_nkeys) last = e2e_nkeys;
+    for (int i = e2e_keys_at; i < last; i++) {
+        struct row *r = add_action(e2e_aor(e2e_keys[i].contact), A_E2E_FORGET, e2e_keys[i].contact);
+        e2e_fp_short(e2e_keys[i].fp, fp, sizeof fp);
+        snprintf(r->value, sizeof r->value, "%s", fp);
+        e2e_date(e2e_keys[i].when, date, sizeof date);
+        snprintf(r->sub, sizeof r->sub, "%s", date);
+        if (r->sub[0]) r->flags |= F_TWOLINE;
+    }
+    if (e2e_keys_at > 0) add_action("Show newer", A_E2E_KEYS_NEWER, "");
+    if (last < e2e_nkeys) add_action("Show older", A_E2E_KEYS_OLDER, "");
+    add_action("Forget all keys", A_E2E_FORGET_ALL, "")->flags |= F_DANGER;
 }
 
 /* the root certificates added for SIP over TLS, each removable; they are added on the web setup page */
@@ -1688,6 +1812,7 @@ static void rebuild(void)
     case P_INSTALL: build_install(); break;
     case P_FWD: build_fwd(stack[depth].arg); break;
     case P_CERTS: build_certs(); break;
+    case P_E2EKEYS: build_e2ekeys(); break;
     case P_ADVANCED: build_advanced(); break;
     case P_FEEDS: build_feeds(); break;
     case P_FEED: build_feed(stack[depth].arg); break;
@@ -1729,6 +1854,14 @@ static void push(enum page p, const char *arg)
     logmsg("settings: page %s", page_names[p]);
     if (p == P_UPDATE) { upd.loaded = 0; update_info(); }   /* what the updater says now; no check of the channel */
     if (p == P_INSTALL) { fw.loaded = 0; fw.again[0] = 0; }
+    if (p == P_E2EKEYS) {
+        e2e_keys_at = 0;
+        e2e_nkeys = 0;
+        e2e_keys_state = E2E_LOADING;
+        e2e_id[0] = 0;
+        e2e_id_state = E2E_ID_LOADING;
+        keys_request();
+    }
     rebuild();
     /* start on the first row that does something */
     while (stack[depth].sel < nrows - 1 && (rows[stack[depth].sel].kind == R_NOTE || rows[stack[depth].sel].kind == R_INFO ||
@@ -1980,6 +2113,36 @@ static void do_action(const struct row *r)
         snprintf(ov.arg, sizeof ov.arg, "%s", r->arg);
         snprintf(ov.title, sizeof ov.title, "Remove %s?", r->label);
         break;
+    case A_E2E_FORGET:
+        memset(&ov, 0, sizeof ov);
+        ov.kind = O_CONFIRM;
+        ov.act = A_E2E_FORGET;
+        snprintf(ov.arg, sizeof ov.arg, "%s", r->arg);
+        snprintf(ov.title, sizeof ov.title, "Forget the key for %s?", e2e_aor(r->arg));
+        ov.yes = "Forget";
+        break;
+    case A_E2E_FORGET_ALL:
+        memset(&ov, 0, sizeof ov);
+        ov.kind = O_CONFIRM;
+        ov.act = A_E2E_FORGET_ALL;
+        ov.yes = "Forget all";
+        snprintf(ov.title, sizeof ov.title, "Forget all keys?");
+        snprintf(ov.text, sizeof ov.text, "The next call to each is a first call");
+        break;
+    case A_E2E_KEYS_OLDER:
+        e2e_keys_at += E2E_PAGE;
+        if (e2e_keys_at > e2e_nkeys - 1) e2e_keys_at = e2e_nkeys > E2E_PAGE ? e2e_nkeys - E2E_PAGE : 0;
+        rebuild();
+        for (int i = 0; i < nrows; i++)
+            if (rows[i].kind == R_ACTION && rows[i].target == A_E2E_FORGET) { stack[depth].sel = i; break; }
+        break;
+    case A_E2E_KEYS_NEWER:
+        e2e_keys_at -= E2E_PAGE;
+        if (e2e_keys_at < 0) e2e_keys_at = 0;
+        rebuild();
+        for (int i = 0; i < nrows; i++)
+            if (rows[i].kind == R_ACTION && rows[i].target == A_E2E_FORGET) { stack[depth].sel = i; break; }
+        break;
     case A_FORGET_KEYS:
         memset(&ov, 0, sizeof ov);
         ov.kind = O_CONFIRM;
@@ -2046,6 +2209,12 @@ static void confirmed(enum action act, const char *arg)
         ov.kind = O_DOOR;
         break;
     case A_FORGET_KEYS: run_apply("access-forget-keys"); break;
+    case A_E2E_FORGET:
+        sipc_cmd("e2e_forget", arg);
+        break;
+    case A_E2E_FORGET_ALL:
+        sipc_cmd("e2e_forget", "all");
+        break;
     case A_UPD_INSTALL: update_run("install", NULL); break;
     case A_UPD_KERNEL: update_run("kernel", NULL); break;
     case A_UPD_RESTART:
@@ -2525,8 +2694,27 @@ static void draw_row(const struct row *r, int x, int y, int w, int selected)
     uint32_t text = dis ? ink.faint : ink.text;
 
     if (r->kind == R_ACTION) {
+        if (SMALL && (r->flags & F_TWOLINE) && r->sub[0]) {
+            /* an address and its date, on two lines: the row is 32 pixels */
+            const t48_font *lf = &t48_font_small, *sf = &t48_font_tiny;
+            uint32_t c = dis ? ink.faint : (r->flags & F_DANGER) && !selected ? C_BAD : ink.text;
+            int vw = r->value[0] ? t48_text_width(f, r->value) : 0;
+            int max = w - 2 * pad - vw - 12;
+            t48_text_fit(&ui, x + pad, y + 1, max > 0 ? max : 0, lf, c, r->label);
+            t48_text(&ui, x + pad, y + 1 + lf->height, sf, ink.dim, r->sub);
+            if (r->value[0]) t48_text_right(&ui, x + w - pad, ty, f, ink.dim, r->value);
+            return;
+        }
         t48_text(&ui, x + pad, ty, &t48_font_bold, dis ? ink.faint : (r->flags & F_DANGER) && !selected ? C_BAD : ink.text, r->label);
         if (r->value[0]) t48_text_right(&ui, x + w - pad, ty, f, ink.dim, r->value);
+        if (r->sub[0]) {
+            /* quiet words after the label, as on the other rows, where they fit left of the value */
+            const t48_font *sf = &t48_font_small;
+            int lw = t48_text_width(&t48_font_bold, r->label), gap = SMALL ? 8 : 12;
+            int vw = r->value[0] ? t48_text_width(f, r->value) : 0;
+            if (pad + lw + gap + t48_text_width(sf, r->sub) + 24 + vw <= w - pad)
+                t48_text(&ui, x + pad + lw + gap, ty + f->height - sf->height - (SMALL ? 0 : 2), sf, ink.dim, r->sub);
+        }
         return;
     }
     int right = x + w - pad;
@@ -2585,7 +2773,8 @@ static void draw_row(const struct row *r, int x, int y, int w, int selected)
 static void draw_overlay(void)
 {
     struct row_ink ink;
-    int danger = ov.kind == O_CONFIRM && (!ov.yes || ov.act == A_FORGET_KEYS || ov.act == A_UPD_KERNEL || ov.act == A_FW_INSTALL || ov.act == A_FW_RESTORE);
+    int danger = ov.kind == O_CONFIRM && (!ov.yes || ov.act == A_FORGET_KEYS || ov.act == A_E2E_FORGET ||
+                                           ov.act == A_E2E_FORGET_ALL || ov.act == A_UPD_KERNEL || ov.act == A_FW_INSTALL || ov.act == A_FW_RESTORE);
     if (SMALL) {
         /* the same box, smaller; its answers are the soft keys */
         int busy = ov.kind == O_BUSY && !ov.plain, y = HEAD_H + (BAR_Y - HEAD_H - UI_ASK_H) / 2;

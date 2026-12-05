@@ -20,6 +20,11 @@ of which must hold:
     remembered      both verified at once by a remembered key
     changed         both warn that the key changed
     new             neither knows the other's key
+    alice-new       alice alone treats it as a first call
+    bob-remembered  bob alone knows alice's key
+    keys-list       alice lists bob's key and its date, and her own identity
+    forget-one      alice forgets bob's key; bob still has alice's
+    forget-all      both forget every key, and the list is empty
     sas-failed=WHY  alice says the code failed, for WHY
     refused=WHY     alice ends the call, or refuses to make it, saying WHY
     bob-refused=WHY the same on bob's side
@@ -125,6 +130,13 @@ class Side:
         r = self.cmd("e2e_status")
         return dict(kv.split("=", 1) for kv in r["data"].split() if "=" in kv)
 
+    def keys(self):
+        """The remembered keys, as e2e_keys gives them: contact, short fingerprint, date."""
+        return [k.split() for k in self.cmd("e2e_keys")["data"].split(";") if k.strip()]
+
+    def identity(self):
+        return self.cmd("e2e_identity")["data"].split()
+
 
 def main():
     w, checks = sys.argv[1], sys.argv[2:]
@@ -158,6 +170,25 @@ def main():
         if "OK" not in s.cmd("reginfo")["data"]:
             print(f"  {s.name} not registered")
             return 1
+
+    # the store, through t48e2e's own commands (docs/e2e.md)
+    if "keys-list" in flags:
+        bobfp = identity_fp(w + "/bob-e2e/identity.pem")[:16]
+        ks = alice.keys()
+        check(any(k[0] == "sip:bob@sip.test" and k[1] == bobfp for k in ks),
+              f"alice lists bob's key ({ks})")
+        check(bool(ks) and ks[0][2].isdigit(), f"and when it was remembered ({ks})")
+        check(alice.identity() == ["made", identity_fp(w + "/alice-e2e/identity.pem")],
+              f"alice's own identity ({alice.identity()})")
+    if "forget-one" in flags:
+        r = alice.cmd("e2e_forget", "sip:bob@sip.test")
+        check(r["ok"] and not alice.keys(), f"alice forgot bob's key ({r['data']})")
+        check(any(k[0] == "sip:alice@sip.test" for k in bob.keys()),
+              "bob still has alice's")
+    if "forget-all" in flags:
+        ra, rb = alice.cmd("e2e_forget", "all"), bob.cmd("e2e_forget", "all")
+        check(ra["ok"] and rb["ok"] and not alice.keys() and not bob.keys(),
+              "both forgot every key")
 
     alice.cmd("dial", "bob")
     minc = None
@@ -283,6 +314,10 @@ def main():
               f"different codes ({ga.get('sas')}, {gb.get('sas')})")
     if "new" in flags:
         check(sa.get("key") == "new" and sb.get("key") == "new", "neither key known")
+    if "alice-new" in flags:
+        check(sa.get("key") == "new", f"alice treats it as a first call ({sa.get('key')})")
+    if "bob-remembered" in flags:
+        check(sb.get("key") == "same", f"bob still knows alice's key ({sb.get('key')})")
     if "remembered" in flags:
         check(ga.get("verified") == "remembered" and gb.get("verified") == "remembered",
               "verified by the remembered key, both sides")
@@ -296,8 +331,10 @@ def main():
         ra, rb = alice.cmd("e2e_confirm"), bob.cmd("e2e_confirm")
         alice.wait(lambda: "verified" in alice.got, 3)
         bob.wait(lambda: "verified" in bob.got, 3)
+        # a side that already knew the other's key stays remembered, and says so
+        want_b = "remembered" if "bob-remembered" in flags else "confirmed"
         check(ra["ok"] and rb["ok"] and ga.get("verified") == "confirmed" and
-              gb.get("verified") == "confirmed", "confirmed, both sides verified")
+              gb.get("verified") == want_b, "confirmed, both sides verified")
         check(alice.status().get("level") == "verified" and bob.status().get("level") == "verified",
               "status says verified")
     if "sync" in flags:

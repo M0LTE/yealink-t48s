@@ -286,7 +286,7 @@ static void test_keys(const char *dir)
 
 	/* an existing folder that others could read is made root's */
 	chmod(dir, 0755);
-	keys_remember(dir, "sip:x@example.com", f1);
+	keys_remember_at(dir, "sip:x@example.com", f1, 0);
 	CHECK(!stat(dir, &st) && (st.st_mode & 077) == 0,
 	      "a folder others could read is closed");
 
@@ -316,18 +316,56 @@ static void test_keys(const char *dir)
 		      "a remembered key that is not ML-DSA is not taken");
 		(void)line;
 	}
-	CHECK(!keys_remember(dir, "sip:bob@example.com", f1) &&
+	CHECK(!keys_remember_at(dir, "sip:bob@example.com", f1, 0) &&
 	      !keys_lookup(dir, "sip:bob@example.com", got) &&
 	      !memcmp(got, f1, 32), "remembered and found");
-	CHECK(!keys_remember(dir, "sip:carol@example.com", f2) &&
-	      !keys_remember(dir, "sip:bob@example.com", f2) &&
+	CHECK(!keys_remember_at(dir, "sip:carol@example.com", f2, 0) &&
+	      !keys_remember_at(dir, "sip:bob@example.com", f2, 0) &&
 	      !keys_lookup(dir, "sip:bob@example.com", got) &&
 	      !memcmp(got, f2, 32), "remembered again: the new key");
 	CHECK(keys_lookup(dir, "sip:bob@example.co", got) == ENOENT,
 	      "a prefix of an address is not the address");
+
+	/* when it was remembered, and a line from before dates */
+	{
+		struct keys_peer list[16];
+		int n, at = -1;
+
+		CHECK(!keys_remember_at(dir, "sip:dave@example.com", f1,
+					1765022400),
+		      "remembered with a date");
+		snprintf(file, sizeof(file), "%s/peers", dir);
+		f = fopen(file, "a");
+		fprintf(f, "sip:old@example.com " KEYS_TYPE " ");
+		for (int j = 0; j < 32; j++)
+			fprintf(f, "%02x", f2[j]);
+		fputc('\n', f);
+		fclose(f);
+		n = keys_list(dir, list, 16);
+		for (int j = 0; j < n; j++)
+			if (!strcmp(list[j].contact, "sip:dave@example.com"))
+				at = j;
+		CHECK(n >= 3 && at >= 0 && list[at].when == 1765022400,
+		      "the list has the date it was remembered");
+		at = -1;
+		for (int j = 0; j < n; j++)
+			if (!strcmp(list[j].contact, "sip:old@example.com"))
+				at = j;
+		CHECK(at >= 0 && list[at].when == 0,
+		      "a line from before dates is read with none");
+		CHECK(keys_forget(dir, "sip:dave@example.com") == 0 &&
+		      keys_lookup(dir, "sip:dave@example.com", got) == ENOENT,
+		      "forgotten: that person is gone");
+		CHECK(keys_lookup(dir, "sip:old@example.com", got) == 0,
+		      "forgotten: the others stay");
+		CHECK(keys_forget(dir, "sip:dave@example.com") == ENOENT,
+		      "forgotten: one that is not there is not found");
+		CHECK(keys_forget_all(dir) == 0 && keys_list(dir, list, 16) == 0,
+		      "forgotten: all of them");
+	}
 	for (i = 0; i < KEYS_MAX_PEERS + 5; i++) {
 		snprintf(c, sizeof(c), "sip:p%d@example.com", i);
-		keys_remember(dir, c, f1);
+		keys_remember_at(dir, c, f1, 0);
 	}
 	CHECK(keys_lookup(dir, "sip:carol@example.com", got) == ENOENT &&
 	      !keys_lookup(dir, c, got),

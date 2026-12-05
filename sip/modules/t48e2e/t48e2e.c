@@ -41,10 +41,14 @@
  *                          codes), or no random seed
  *   refused,<why>          the call is ended or not taken
  * Commands: e2e_confirm [call-id], e2e_status [call-id]; the call id may be
- * left out only while there is one call.
+ * left out only while there is one call. For the screens, and only through
+ * this module (the peers file has one writer): e2e_keys, the people
+ * remembered as "contact shortfp when;" newest first; e2e_identity, "made
+ * <fingerprint>", "none" or "broken"; and e2e_forget <aor>|all.
  */
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/random.h>
 #include <openssl/ssl.h>
@@ -1459,11 +1463,118 @@ static int cmd_status(struct re_printf *pf, void *arg)
 }
 
 
+/* the people remembered, newest first, for the screens: contact, the first
+ * 16 hex digits of the fingerprint, and when it was remembered (or -) */
+static int cmd_keys(struct re_printf *pf, void *arg)
+{
+	struct keys_peer *list;
+	int i, n;
+
+	(void)arg;
+	list = malloc(sizeof(*list) * KEYS_MAX_PEERS);
+	if (!list)
+		return ENOMEM;
+	n = keys_list(e2e.dir, list, KEYS_MAX_PEERS);
+	if (n < 0) {
+		re_hprintf(pf, "cannot read %s/peers: %m", e2e.dir, -n);
+		free(list);
+		return -n;
+	}
+	for (i = n - 1; i >= 0; i--) {
+		static const char hx[] = "0123456789abcdef";
+		char fp[17];
+		int j;
+
+		for (j = 0; j < 8; j++) {
+			fp[2 * j] = hx[list[i].fp[j] >> 4];
+			fp[2 * j + 1] = hx[list[i].fp[j] & 15];
+		}
+		fp[16] = '\0';
+		if (list[i].when > 0)
+			re_hprintf(pf, "%s %s %lld;", list[i].contact, fp,
+				   list[i].when);
+		else
+			re_hprintf(pf, "%s %s -;", list[i].contact, fp);
+	}
+	free(list);
+	return 0;
+}
+
+
+/* this phone's identity fingerprint, or that there is none */
+static int cmd_identity(struct re_printf *pf, void *arg)
+{
+	EVP_PKEY *k = NULL;
+	X509 *x = NULL;
+	uint8_t fp[32];
+	int err;
+
+	(void)arg;
+	if (e2e.broken) {
+		re_hprintf(pf, "broken");
+		return 0;
+	}
+	if (e2e.tls_pq) {
+		re_hprintf(pf, "made %w", e2e.fp_pq, sizeof(e2e.fp_pq));
+		return 0;
+	}
+	err = keys_identity_load(e2e.dir, &k, &x);
+	if (err == ENOENT) {
+		re_hprintf(pf, "none");
+		return 0;
+	}
+	if (err || keys_fingerprint(x, fp)) {
+		re_hprintf(pf, "broken");
+		EVP_PKEY_free(k);
+		X509_free(x);
+		return 0;
+	}
+	re_hprintf(pf, "made %w", fp, sizeof(fp));
+	EVP_PKEY_free(k);
+	X509_free(x);
+	return 0;
+}
+
+
+/* forget one person, or everyone: the next call to them is a first call */
+static int cmd_forget(struct re_printf *pf, void *arg)
+{
+	const struct cmd_arg *carg = arg;
+	char contact[256];
+	int err;
+
+	if (!str_isset(carg->prm)) {
+		re_hprintf(pf, "usage: e2e_forget <aor>|all");
+		return EINVAL;
+	}
+	if (!strcmp(carg->prm, "all"))
+		err = keys_forget_all(e2e.dir);
+	else {
+		if (keys_contact(contact, sizeof(contact), carg->prm))
+			str_ncpy(contact, carg->prm, sizeof(contact));
+		err = keys_forget(e2e.dir, contact);
+	}
+	if (err == ENOENT) {
+		re_hprintf(pf, "no such key");
+		return ENOENT;
+	}
+	if (err) {
+		re_hprintf(pf, "cannot save %s/peers: %m", e2e.dir, err);
+		return err;
+	}
+	return 0;
+}
+
+
 static const struct cmd cmdv[] = {
 	{"e2e_confirm", 0, CMD_PRM, "Confirm the code of a call [call-id]",
 	 cmd_confirm},
 	{"e2e_status", 0, CMD_PRM, "End-to-end state of a call [call-id]",
 	 cmd_status},
+	{"e2e_keys", 0, 0, "The remembered keys, for the screens", cmd_keys},
+	{"e2e_identity", 0, 0, "This phone's identity fingerprint", cmd_identity},
+	{"e2e_forget", 0, CMD_PRM, "Forget a person's key, or all: <aor>|all",
+	 cmd_forget},
 };
 
 
