@@ -31,6 +31,10 @@ of which must hold:
     no-secure       neither side reports the audio secure
     sink-quiet      udpsink.py saw no RTP or RTCP at all
     tones           each side hears the other's tone
+    first-hello     alice, the DTLS server, answered bob's first ClientHello:
+                    the handshake did not wait for bob to send it again
+    timing          print how long after the answer each side's audio was
+                    secure (not checked)
     sync            a catch-up (t48ctrl's sync) gives alice's call's level and code
     mitm            mallory answers alice and calls bob as alice
 Exit 0 when every check held."""
@@ -53,6 +57,7 @@ class Side:
         self.name = name
         self.got = {}           # t48e2e events: what -> detail
         self.seen = []          # baresip's other events
+        self.at = {}            # event type -> when first read
 
     def pump(self, timeout):
         end = time.time() + timeout
@@ -69,6 +74,7 @@ class Side:
 
     def _take(self, e):
         p = e.get("param", "")
+        self.at.setdefault(e.get("type"), time.time())
         if e.get("type") == "MODULE" and p.startswith("t48e2e,"):
             _, what, detail = (p.split(",", 2) + [""])[:3]
             print(f"  {self.name}: t48e2e {what} {detail}".rstrip())
@@ -168,6 +174,17 @@ def main():
         return 1
     print(f"  bob: call from {bob.has('CALL_INCOMING').get('peeruri')}")
     bob.cmd("accept")
+    t_accept = time.time()
+    if "timing" in flags:
+        # read both sides closely, so the times are when the events came
+        end = time.time() + 10
+        while time.time() < end and not (alice.has("CALL_MENC") and bob.has("CALL_MENC")):
+            alice.pump(0.005)
+            bob.pump(0.005)
+        for s in (alice, bob):
+            t = s.at.get("CALL_MENC")
+            print(f"  {s.name}: audio secure {(t - t_accept) * 1000:.0f} ms after the answer" if t
+                  else f"  {s.name}: audio never secure")
     if mallory:
         mallory.wait(lambda: mallory.has("CALL_ESTABLISHED"), 10)
         mallory.cmd("accept", minc.get("id"))
@@ -294,6 +311,9 @@ def main():
         check(not alice.has("CALL_CLOSED") and not bob.has("CALL_CLOSED"), "the call stays up")
     if "tones" in flags:
         time.sleep(3)
+    if "first-hello" in flags:
+        n = re.findall(r", (\d+) ClientHello resends", open(f"{w}/alice/log", errors="replace").read())
+        check(n and all(x == "0" for x in n), f"alice answered bob's first ClientHello (resends: {n})")
     if "logged" in arg:
         check(logged(arg["logged"]), f"alice's log says {arg['logged']}")
     if "once" in arg:

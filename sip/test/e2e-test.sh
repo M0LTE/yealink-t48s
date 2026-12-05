@@ -180,9 +180,9 @@ call() {
 if on 1 || on 2; then
 kam_start
 echo "== 1. a first call: end to end, a code to read out, confirmed"
-call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm sync tones
+call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm sync tones timing first-hello
 echo "== 2. the next call: verified by the remembered keys"
-call again "srtp=dtls" "srtp=dtls" e2e remembered same-code tones
+call again "srtp=dtls" "srtp=dtls" e2e remembered same-code tones timing first-hello
 kam_stop
 fi
 
@@ -223,14 +223,14 @@ fi
 if on 6 && command -v qemu-arm >/dev/null && [ -x "$ARM_BARESIP" ]; then
     echo "== 6. the ARM binary under qemu-arm"
     ALICE_BIN=$ARM_BARESIP
-    call arm "srtp=dtls" "srtp=dtls" e2e same-code tones
+    call arm "srtp=dtls" "srtp=dtls" e2e same-code tones timing first-hello
     ALICE_BIN=
     grep -h "handshake" $W/arm-alice.log | sed "s/.*t48e2e:/  log: t48e2e:/"
 fi
 if on 7 && [ -x "$STOCK_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
     echo "== 7. an older phone, with baresip's dtls_srtp"
     BOB_BIN=$STOCK_BARESIP BOB_SIP=$STOCK_SIP
-    call stock "srtp=dtls" "srtp=dtls" alice-classic tones
+    call stock "srtp=dtls" "srtp=dtls" alice-classic tones timing first-hello
     call stock-refused "quantum_safe_only=e2e" "srtp=dtls" refused=DTLSv1.2 no-secure
     BOB_BIN= BOB_SIP=
 fi
@@ -238,7 +238,7 @@ if on 7 && [ -x "$STOCK41_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
     echo "== 7. the same, built on OpenSSL 4.1: DTLS 1.3, and it is shown the P-256 certificate"
     BOB_BIN=$STOCK41_BARESIP BOB_SIP=$STOCK_SIP
     rm -rf $W/alice-e2e
-    call stock41 "srtp=dtls" "srtp=dtls" alice-e2e sas-failed=none confirm-refused tones
+    call stock41 "srtp=dtls" "srtp=dtls" alice-e2e sas-failed=none confirm-refused tones timing first-hello
     BOB_BIN= BOB_SIP=
     # a server that strips a=t48e2e-fingerprint and puts in the middle a
     # DTLS-SRTP stack without the code (the stock build): on a first call it

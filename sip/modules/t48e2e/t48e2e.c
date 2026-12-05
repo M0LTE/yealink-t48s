@@ -65,6 +65,8 @@ enum {
 	SAS_INTERVAL_MS = 500,
 	SAS_SECONDS = 20,           /* then the far end has no codes */
 	VERIFY_SECONDS = 60,
+	EARLY_MAX = 8,              /* DTLS datagrams held until the answer */
+	EARLY_BYTES = 16384,
 };
 
 enum keystate { KEY_NONE, KEY_NEW, KEY_SAME, KEY_CHANGED, KEY_CLASSIC };
@@ -92,6 +94,12 @@ struct comp {
 	bool is_rtp;
 	bool negotiated;              /* keys in */
 	bool reported;                /* MENC_EVENT_SECURE sent */
+	struct mbuf *early[EARLY_MAX];  /* DTLS before the answer, held */
+	struct sa early_src[EARLY_MAX];
+	unsigned n_early;
+	size_t early_bytes;
+	uint32_t hello_seqs;          /* ClientHello message_seqs seen */
+	unsigned hello_resends;       /* the same ClientHello again */
 };
 
 /* one media line of a call; the end-to-end state is the audio's */
@@ -581,12 +589,100 @@ static bool srtp_send(int *err, struct sa *dst, struct mbuf *mb, void *arg)
 }
 
 
+/* a ClientHello's first fragment seen again is the far end resending it:
+   its first was lost, or not answered in time (for the log, and the test) */
+static void hello_count(struct comp *comp, const struct mbuf *mb)
+{
+	const uint8_t *b = mbuf_buf(mb);
+	unsigned seq;
+
+	/* record header (13), handshake type 1, message_seq, offset 0 */
+	if (mbuf_get_left(mb) < 25 || b[0] != 22 || b[13] != 1 ||
+	    b[19] || b[20] || b[21])
+		return;
+	seq = (unsigned)b[17] << 8 | b[18];
+	if (seq >= 32)
+		return;
+	if (comp->hello_seqs & (1u << seq))
+		++comp->hello_resends;
+	comp->hello_seqs |= 1u << seq;
+}
+
+
+/* The offerer learns its DTLS role only from the answer, and the answerer,
+   the client, sends its ClientHello as it answers: over the media path,
+   which is faster than the answer's over the SIP server. So DTLS that comes
+   before the answer is held, not dropped, and handed to the DTLS socket
+   once the answer is in; otherwise the handshake waits a second for the
+   ClientHello to be sent again. Nothing is read from it until then: its
+   certificate, fingerprint and every other check are as for any other. */
+static void early_hold(struct comp *comp, const struct sa *src,
+		       const struct mbuf *mb)
+{
+	size_t n = mbuf_get_left(mb);
+	struct mbuf *c;
+
+	if (comp->n_early >= EARLY_MAX || comp->early_bytes + n > EARLY_BYTES)
+		return;                 /* dropped, as before */
+	c = mbuf_alloc(n);
+	if (!c)
+		return;
+	(void)mbuf_write_mem(c, mbuf_buf(mb), n);
+	c->pos = 0;
+	if (!comp->n_early)
+		info("t48e2e: DTLS from %J before the answer: held\n", src);
+	comp->early_src[comp->n_early] = *src;
+	comp->early[comp->n_early++] = c;
+	comp->early_bytes += n;
+}
+
+
+static void early_drop(struct comp *comp)
+{
+	unsigned i;
+
+	for (i = 0; i < comp->n_early; i++)
+		comp->early[i] = mem_deref(comp->early[i]);
+	comp->n_early = 0;
+	comp->early_bytes = 0;
+}
+
+
+/* the answer is in and the DTLS socket listens: what came before, in the
+   order it came, to the DTLS socket (the helpers after this guard). Only
+   to a DTLS server: a client takes no ClientHello */
+static void early_replay(struct comp *comp)
+{
+	unsigned i, n = comp->n_early;
+	struct mbuf *v[EARLY_MAX];
+	struct sa srcv[EARLY_MAX];
+
+	if (!n)
+		return;
+	memcpy(v, comp->early, sizeof(v));
+	memcpy(srcv, comp->early_src, sizeof(srcv));
+	comp->n_early = 0;
+	comp->early_bytes = 0;
+	for (i = 0; i < n; i++) {
+		if (comp->dtls_sock && !comp->m->active && !comp->m->failed)
+			udp_recv_helper(comp->app_sock, &srcv[i], v[i],
+					comp->uh_srtp);
+		mem_deref(v[i]);
+	}
+}
+
+
 static bool srtp_recv(struct sa *src, struct mbuf *mb, void *arg)
 {
 	struct comp *comp = arg;
 	int err;
-	(void)src;
 
+	hello_count(comp, mb);
+	if (!comp->m->started && !comp->m->failed && mbuf_get_left(mb) &&
+	    mbuf_buf(mb)[0] >= 20 && mbuf_buf(mb)[0] <= 63) {
+		early_hold(comp, src, mb);
+		return true;
+	}
 	if (!is_rtp_or_rtcp(mb))
 		return false;
 	if (!comp->rx)
@@ -734,6 +830,18 @@ static void attack_rehandshake(void *arg);
 
 /* the audio's end-to-end state, once its RTP connection is up; on failure
  * the call is ended and false returned */
+/* the DTLS server's count of ClientHellos sent again */
+static int print_resends(struct re_printf *pf, void *arg)
+{
+	const struct e2e_media *m = arg;
+
+	if (m->active)
+		return 0;
+	return re_hprintf(pf, ", %u ClientHello resends",
+			  m->compv[0].hello_resends);
+}
+
+
 static bool e2e_estab(struct e2e_media *m, SSL *ssl)
 {
 	struct call *call = media_call(m);
@@ -753,16 +861,17 @@ static bool e2e_estab(struct e2e_media *m, SSL *ssl)
 
 	if (!m->pq) {
 		info("t48e2e: %s: %s, %s: not post-quantum (handshake %llu"
-		     " ms)\n", m->peer, m->proto, m->group,
-		     (unsigned long long)(tmr_jiffies() - m->t0));
+		     " ms%H)\n", m->peer, m->proto, m->group,
+		     (unsigned long long)(tmr_jiffies() - m->t0),
+		     print_resends, m);
 		emit(m, "classic", m->proto);
 		return true;            /* refused per connection if need */
 	}
 
-	info("t48e2e: %s: %s, %s, %s: end to end (handshake %llu ms)\n",
+	info("t48e2e: %s: %s, %s, %s: end to end (handshake %llu ms%H)\n",
 	     m->peer, m->proto, m->group,
 	     m->peer_mldsa ? "ML-DSA-65" : "classic certificate",
-	     (unsigned long long)(tmr_jiffies() - m->t0));
+	     (unsigned long long)(tmr_jiffies() - m->t0), print_resends, m);
 	emit(m, "e2e", m->group);
 
 	/* only an ML-DSA identity is remembered; a phone known by one that
@@ -1051,6 +1160,7 @@ static void media_destructor(void *arg)
 	for (i = 0; i < 2; i++) {
 		struct comp *c = &m->compv[i];
 
+		early_drop(c);
 		mem_deref(c->uh_srtp);
 		mem_deref(c->tc);
 		mem_deref(c->dtls_sock);
@@ -1167,8 +1277,14 @@ static int media_alloc(struct menc_media **mp, struct menc_sess *sess,
 	err = comp_start(&m->compv[0], raddr_rtp);
 	if (!err && !m->mux)
 		err = comp_start(&m->compv[1], raddr_rtcp);
-	if (!err)
+	if (!err) {
 		m->started = true;
+		early_replay(&m->compv[0]);
+		if (m->mux)
+			early_drop(&m->compv[1]);
+		else
+			early_replay(&m->compv[1]);
+	}
 	return err;
 }
 
