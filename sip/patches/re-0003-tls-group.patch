@@ -1,0 +1,224 @@
+The TLS key exchange of each SIP connection, for quantum-safe calls,
+docs/sip.md#quantum-safe.
+
+tls_group_name gives a TLS connection's negotiated key exchange group by
+OpenSSL's name ("X25519MLKEM768", "x25519"), and sip_msg_tls_group the
+same for the connection a SIP message came on. sip_set_tls_handler sets a
+handler asked about each TLS connection the stack opens once its handshake
+is done, before anything queued is sent on it: the peer's address, the host
+name its certificate was checked against, and the group. A non-zero return
+closes the connection with that error, so nothing is sent over a connection
+the phone does not want.
+
+SPDX-License-Identifier: BSD-3-Clause
+
+diff --git a/include/re_sip.h b/include/re_sip.h
+--- a/include/re_sip.h
++++ b/include/re_sip.h
+@@ -290,6 +290,9 @@ typedef void(sip_trace_h)(bool tx, enum sip_transp tp,
+ 			  const uint8_t *pkt, size_t len, void *arg);
+ typedef int (sip_uas_auth_h)(uint8_t *ha1, const struct pl *user,
+ 			     const char *realm, void *arg);
++#define LIBRE_HAVE_SIP_TLSH 1
++typedef int (sip_tls_h)(const struct sa *paddr, const char *host,
++			const char *group, void *arg);
+ 
+ 
+ /* sip */
+@@ -306,6 +309,7 @@ int  sip_send_conn(struct sip *sip, void *sock, enum sip_transp tp,
+ 		   const struct sa *dst, char *host, struct mbuf *mb,
+ 		   sip_conn_h *connh, void *arg);
+ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh);
++void sip_set_tls_handler(struct sip *sip, sip_tls_h *tlsh, void *arg);
+ 
+ 
+ /* transport */
+@@ -434,6 +438,7 @@ bool sip_msg_hdr_has_value(const struct sip_msg *msg, enum sip_hdrid id,
+ bool sip_msg_xhdr_has_value(const struct sip_msg *msg, const char *name,
+ 			    const char *value);
+ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg);
++const char *sip_msg_tls_group(const struct sip_msg *msg);
+ void sip_msg_dump(const struct sip_msg *msg);
+ 
+ int sip_addr_decode(struct sip_addr *addr, const struct pl *pl);
+diff --git a/include/re_tls.h b/include/re_tls.h
+--- a/include/re_tls.h
++++ b/include/re_tls.h
+@@ -69,6 +69,7 @@ int tls_srtp_keyinfo(const struct tls_conn *tc, enum srtp_suite *suite,
+ 		     uint8_t *cli_key, size_t cli_key_size,
+ 		     uint8_t *srv_key, size_t srv_key_size);
+ const char *tls_cipher_name(const struct tls_conn *tc);
++const char *tls_group_name(const struct tls_conn *tc);
+ int tls_set_ciphers(struct tls *tls, const char *cipherv[], size_t count);
+ int tls_set_verify_server(struct tls_conn *tc, const char *host);
+ int tls_verify_client(struct tls_conn *tc);
+diff --git a/src/sip/sip.c b/src/sip/sip.c
+--- a/src/sip/sip.c
++++ b/src/sip/sip.c
+@@ -308,6 +308,26 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh)
+ }
+ 
+ 
++/**
++ * Set a handler asked about each TLS connection the stack opens, once its
++ * handshake is done and before anything is sent on it
++ *
++ * @param sip   SIP stack instance
++ * @param tlsh  Handler: the peer's address, the host name the certificate
++ *              was checked against, and the key exchange group. A non-zero
++ *              return closes the connection with that error.
++ * @param arg   Handler argument
++ */
++void sip_set_tls_handler(struct sip *sip, sip_tls_h *tlsh, void *arg)
++{
++	if (!sip)
++		return;
++
++	sip->tlsh   = tlsh;
++	sip->tlsarg = arg;
++}
++
++
+ struct sip_conncfg *sip_conncfg_find(struct sip *sip,
+ 				     const struct sa *paddr)
+ {
+diff --git a/src/sip/sip.h b/src/sip/sip.h
+--- a/src/sip/sip.h
++++ b/src/sip/sip.h
+@@ -21,6 +21,8 @@ struct sip {
+ 	char *software;
+ 	sip_exit_h *exith;
+ 	sip_trace_h *traceh;
++	sip_tls_h *tlsh;
++	void *tlsarg;
+ 	void *arg;
+ 	bool closing;
+ 	uint8_t tos;
+diff --git a/src/sip/transp.c b/src/sip/transp.c
+--- a/src/sip/transp.c
++++ b/src/sip/transp.c
+@@ -80,6 +80,7 @@ struct sip_conn {
+ 	struct tcp_conn *tc;
+ 	struct mbuf *mb;
+ 	struct sip *sip;
++	char *host;
+ 	uint32_t ka_interval;
+ 	bool established;
+ 
+@@ -137,6 +138,7 @@ static void conn_destructor(void *arg)
+ 	mem_deref(conn->tc);
+ 	mem_deref(conn->mb);
+ 	mem_deref(conn->websock_conn);
++	mem_deref(conn->host);
+ }
+ 
+ 
+@@ -640,6 +642,20 @@ static void tcp_estab_handler(void *arg)
+ 	tcp_conn_local_get(conn->tc, &conn->laddr);
+ #endif
+ 
++#ifdef USE_TLS
++	/* a TLS connection we opened: asked about before anything is sent */
++	if (conn->sc && conn->sip->tlsh) {
++		err = conn->sip->tlsh(&conn->paddr, conn->host,
++				      tls_group_name(conn->sc),
++				      conn->sip->tlsarg);
++		if (err) {
++			conn_close(conn, err);
++			mem_deref(conn);
++			return;
++		}
++	}
++#endif
++
+ 	conn->established = true;
+ 
+ 	le = list_head(&conn->ql);
+@@ -873,6 +889,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+ 		}
+ 
+ 		err |= tls_set_verify_server(conn->sc, host);
++		if (host)
++			err |= str_dup(&conn->host, host);
+ 		if (err)
+ 			goto out;
+ 	}
+@@ -2011,6 +2029,28 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
+ }
+ 
+ 
++/**
++ * Get the key exchange group of the TLS connection a SIP message came on
++ *
++ * @param msg SIP Message
++ *
++ * @return the group's name ("X25519MLKEM768", "x25519"), or NULL if the
++ *         message did not come over TLS
++ */
++const char *sip_msg_tls_group(const struct sip_msg *msg)
++{
++#ifdef USE_TLS
++	if (!msg || !msg->sock || msg->tp != SIP_TRANSP_TLS)
++		return NULL;
++
++	return tls_group_name(((struct sip_conn *)msg->sock)->sc);
++#else
++	(void)msg;
++	return NULL;
++#endif
++}
++
++
+ int  sip_keepalive_tcp(struct sip_keepalive *ka, struct sip_conn *conn,
+ 		       uint32_t interval)
+ {
+diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
+--- a/src/tls/openssl/tls.c
++++ b/src/tls/openssl/tls.c
+@@ -1178,6 +1178,29 @@ const char *tls_cipher_name(const struct tls_conn *tc)
+ }
+ 
+ 
++/**
++ * Get the key exchange group of a TLS connection
++ *
++ * @param tc TLS Connection
++ *
++ * @return the group's name ("X25519MLKEM768", "x25519"), or NULL if none
++ *         was negotiated (yet)
++ */
++const char *tls_group_name(const struct tls_conn *tc)
++{
++	int nid;
++
++	if (!tc || !tc->ssl)
++		return NULL;
++
++	nid = SSL_get_negotiated_group(tc->ssl);
++	if (nid <= 0)
++		return NULL;
++
++	return SSL_group_to_name(tc->ssl, nid);
++}
++
++
+ /**
+  * Set the ciphers to use for this TLS context
+  *
+diff --git a/src/tls/stub.c b/src/tls/stub.c
+--- a/src/tls/stub.c
++++ b/src/tls/stub.c
+@@ -184,6 +184,13 @@ const char *tls_cipher_name(const struct tls_conn *tc)
+ }
+ 
+ 
++const char *tls_group_name(const struct tls_conn *tc)
++{
++	(void)tc;
++	return NULL;
++}
++
++
+ int tls_set_ciphers(struct tls *tls, const char *cipherv[], size_t count)
+ {
+ 	(void)tls;

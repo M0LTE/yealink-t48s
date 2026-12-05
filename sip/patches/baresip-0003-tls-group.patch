@@ -1,0 +1,133 @@
+The TLS key exchange of an account's registration, for quantum-safe calls,
+docs/sip.md#quantum-safe.
+
+Each registration keeps the key exchange group of the TLS connection its
+last 2xx came on (sip_msg_tls_group, sip/patches/re-0003), dropped when it
+fails. ua_tls_group gives it for a working registration of the account, so
+the shell can show whether the account's link to its server is
+quantum-safe. Calls need nothing new: call_setup_msg (baresip-0001) is
+already the INVITE in or the 2xx out.
+
+SPDX-License-Identifier: BSD-3-Clause
+
+diff --git a/include/baresip.h b/include/baresip.h
+--- a/include/baresip.h
++++ b/include/baresip.h
+@@ -994,6 +994,7 @@ int  ua_fallback(struct ua *ua);
+ void ua_unregister(struct ua *ua);
+ void ua_stop_register(struct ua *ua);
+ bool ua_isregistered(const struct ua *ua);
++const char *ua_tls_group(const struct ua *ua);
+ bool ua_regfailed(const struct ua *ua);
+ unsigned ua_destroy(struct ua *ua);
+ void ua_pub_gruu_set(struct ua *ua, const struct pl *pval);
+diff --git a/src/core.h b/src/core.h
+--- a/src/core.h
++++ b/src/core.h
+@@ -232,6 +232,7 @@ int  reg_register(struct reg *reg, const char *reg_uri,
+ void reg_unregister(struct reg *reg);
+ void reg_stop(struct reg *reg);
+ bool reg_isok(const struct reg *reg);
++const char *reg_tls_group(const struct reg *reg);
+ bool reg_failed(const struct reg *reg);
+ int  reg_refresh(struct reg *reg);
+ int  reg_debug(struct re_printf *pf, const struct reg *reg);
+diff --git a/src/reg.c b/src/reg.c
+--- a/src/reg.c
++++ b/src/reg.c
+@@ -20,6 +20,7 @@ struct reg {
+ 	/* status: */
+ 	uint16_t scode;              /**< Registration status code           */
+ 	char *srv;                   /**< SIP Server id                      */
++	char *tls_group;             /**< TLS key exchange of the last 2xx   */
+ 	int af;                      /**< Cached address family for SIP conn */
+ 
+ 	struct list custom_hdrs;     /**< List of custom headers if any      */
+@@ -33,6 +34,7 @@ static void destructor(void *arg)
+ 	list_unlink(&reg->le);
+ 	mem_deref(reg->sipreg);
+ 	mem_deref(reg->srv);
++	mem_deref(reg->tls_group);
+ 
+ 	list_flush(&reg->custom_hdrs);
+ }
+@@ -118,6 +120,7 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
+ 				account_aor(acc), prio, err);
+ 
+ 		reg->scode = 999;
++		reg->tls_group = mem_deref(reg->tls_group);
+ 
+ 		bevent_ua_emit(evfail, reg->ua, "%m", err);
+ 		return;
+@@ -135,6 +138,12 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
+ 
+ 		reg->paddr = msg->src;
+ 
++		/* the connection it came on: its TLS key exchange, if any */
++		reg->tls_group = mem_deref(reg->tls_group);
++		if (sip_msg_tls_group(msg))
++			(void)str_dup(&reg->tls_group,
++				      sip_msg_tls_group(msg));
++
+ 		n_bindings = sip_msg_hdr_count(msg, SIP_HDR_CONTACT);
+ 		reg->af    = sipmsg_af(msg);
+ 
+@@ -171,6 +180,7 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
+ 				prio, msg->scode, &msg->reason, reg->srv);
+ 
+ 		reg->scode = msg->scode;
++		reg->tls_group = mem_deref(reg->tls_group);
+ 
+ 		bevent_ua_emit(evfail, reg->ua,
+ 			       "%u %r", msg->scode, &msg->reason);
+@@ -308,6 +318,12 @@ bool reg_isok(const struct reg *reg)
+ }
+ 
+ 
++const char *reg_tls_group(const struct reg *reg)
++{
++	return reg_isok(reg) ? reg->tls_group : NULL;
++}
++
++
+ /* send a REGISTER now on the same registration; ENOENT if there is none
+  * (never started, or stopped) */
+ int reg_refresh(struct reg *reg)
+diff --git a/src/ua.c b/src/ua.c
+--- a/src/ua.c
++++ b/src/ua.c
+@@ -387,6 +387,34 @@ bool ua_isregistered(const struct ua *ua)
+ }
+ 
+ 
++/**
++ * The TLS key exchange group of the connection a working registration of
++ * the User-Agent was last answered on
++ *
++ * @param ua User-Agent
++ *
++ * @return the group's name ("X25519MLKEM768"), or NULL if not registered
++ *         over TLS
++ */
++const char *ua_tls_group(const struct ua *ua)
++{
++	struct le *le;
++
++	if (!ua)
++		return NULL;
++
++	for (le = ua->regl.head; le; le = le->next) {
++
++		const char *g = reg_tls_group(le->data);
++
++		if (g)
++			return g;
++	}
++
++	return NULL;
++}
++
++
+ /**
+  * Check if last User-Agent registration failed
+  *

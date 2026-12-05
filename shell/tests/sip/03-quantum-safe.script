@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Quantum-safe (docs/sip.md#quantum-safe). An account on TLS with SRTP Compulsory whose server chose a
+# post-quantum key exchange says "quantum-safe" on the idle screen and in Settings, and its calls say
+# Quantum-safe to server beside Encrypted. A classic key exchange says nothing, until Quantum-safe only
+# is on: then the account says "not quantum-safe" and a call is refused before anything is sent. So it
+# is when its server is refused, and with Quantum-safe only on a UDP account.
+wait 300
+waitstate reg ok 3000
+expectstate pq.1 no
+# ---- TLS, Compulsory, X25519MLKEM768 ----
+run ./t48-config --config simdata/config set sip transport tls
+run ./t48-config --config simdata/config set sip srtp compulsory
+wait 1500
+run sh -c "echo tls X25519MLKEM768 > simdata/sip.sock.cmd"
+waitstate pq.1 yes 3000
+expectstate acct.line example.org:_quantum-safe
+wait 200
+shot shots/phone-idle-quantum-safe.png
+key 1
+key 0
+key 0
+key 2
+key ok
+waitstate phone incall 4000
+expectstate quantumsafe 0
+run sh -c "echo secure > simdata/sip.sock.cmd"
+waitstate quantumsafe 1 3000
+expectstate encrypted 1
+wait 600
+shot shots/phone-in-call-quantum-safe.png
+key speaker
+waitstate phone ended 3000
+key x
+waitstate phone idle 3000
+# ---- a classic key exchange: nothing said, and the call is Encrypted only ----
+run sh -c "echo tls x25519 > simdata/sip.sock.cmd"
+waitstate pq.1 no 3000
+expectstate acct.line example.org
+key 1
+key 0
+key 0
+key 2
+key ok
+waitstate phone incall 4000
+run sh -c "echo secure > simdata/sip.sock.cmd"
+waitstate encrypted 1 3000
+expectstate quantumsafe 0
+key speaker
+waitstate phone ended 3000
+key x
+waitstate phone idle 3000
+# ---- Quantum-safe only, on the account's Advanced page ----
+key down
+expect settings
+key ok
+expectstate settings.page accounts
+expectstate settings.row Account_1
+key ok
+expectstate settings.page sip
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Advanced
+key ok
+expectstate settings.page sipadvanced
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Quantum-safe_only
+expectstate settings.value off
+key ok
+expectstate cfg.sip.quantum_safe_only on
+wait 200
+shot shots/settings-account-quantum-safe.png
+key x
+expectstate settings.page sip
+key down
+expectstate settings.row Status
+expectstate settings.value Not_quantum-safe
+key x
+key x
+key x
+waitstate phone idle 3000
+# the server chose x25519: not quantum-safe, and a call is not made
+waitstate pq.1 bad 3000
+expectstate acct.line example.org:_not_quantum-safe
+wait 200
+shot shots/phone-idle-not-quantum-safe.png
+key 1
+key 0
+key 0
+key 2
+key ok
+waitstate phone ended 3000
+expectstate ended Not_quantum-safe
+wait 200
+shot shots/phone-call-not-quantum-safe.png
+key x
+waitstate phone idle 3000
+# ---- the server refused by t48pq: not registered, not quantum-safe ----
+run sh -c "echo pqrefused x25519 > simdata/sip.sock.cmd"
+waitstate reg fail 3000
+expectstate pq.1 bad
+# back on a post-quantum server: quantum-safe, and Settings says so
+run sh -c "echo tls X25519MLKEM768 > simdata/sip.sock.cmd"
+waitstate pq.1 yes 3000
+key down
+expect settings
+key ok
+key ok
+expectstate settings.page sip
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Status
+expectstate settings.value Registered,_quantum-safe
+key x
+key x
+key x
+waitstate phone idle 3000
+# ---- Quantum-safe only on UDP: never quantum-safe ----
+run ./t48-config --config simdata/config set sip transport udp
+waitstate pq.1 bad 3000
+expectstate acct.line example.org:_not_quantum-safe
+run ./t48-config --config simdata/config unset sip quantum_safe_only
+waitstate pq.1 no 3000
+quit

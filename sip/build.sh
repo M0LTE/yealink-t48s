@@ -41,10 +41,12 @@ OPENSSL=openssl-3.6.2
 # replaces baresip's ctrl_tcp, which any local program could reach),
 # t48mwi (message waiting, for the lamp; in place of baresip's mwi), and
 # t48keepalive (keeps NAT bindings open between registrations), t48timer
-# (session timers, with the baresip patch in sip/patches). srtp and dtls_srtp:
-# media encryption, per account (SDES and DTLS-SRTP, issue #78).
+# (session timers, with the baresip patch in sip/patches), t48pq (logs each
+# TLS connection's key exchange and holds quantum-safe only accounts to it).
+# srtp and dtls_srtp: media encryption, per account (SDES and DTLS-SRTP,
+# issue #78).
 MODULES="account;menu;opus;g711;libg722;auresamp;aufile;ausine;stdio;srtp;dtls_srtp"
-APP_MODULES="t48audio;t48ctrl;t48mwi;t48keepalive;t48timer"
+APP_MODULES="t48audio;t48ctrl;t48mwi;t48keepalive;t48timer;t48pq"
 
 LLVM_AR=$(command -v llvm-ar || command -v llvm-ar-21)
 LLVM_RANLIB=$(command -v llvm-ranlib || command -v llvm-ranlib-21)

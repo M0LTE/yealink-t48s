@@ -18,6 +18,15 @@
  *    CALL_ESTABLISHED for each call. So a restarted shell picks a call back
  *    up. The command "sync" asks for the same again. A call's "secure"
  *    says its audio is SRTP, as the CALL_MENC event did (issue #78).
+ *  - Quantum-safe (docs/sip.md#quantum-safe): REGISTER_OK and call events,
+ *    live and caught up, carry "tlsgroup", the key exchange of the TLS
+ *    connection the registration was answered on or the call set up over
+ *    (its INVITE in, or the 2xx to ours), and "tlspq", true when that is
+ *    post-quantum (t48pq.h). Left out when there was no TLS. An account's
+ *    caught-up REGISTER_FAIL carries the last failure's "param", and is
+ *    followed by t48pq's refusal of its server (a MODULE event,
+ *    "t48pq,refused,<group>") if that is why: a shell that starts after the
+ *    refusal still says so.
  *  - A command may name an account, "account":"sip:user@domain". It is then
  *    run for that account: "dial" calls out from it. Without one baresip
  *    picks, which with a single account is that account.
@@ -54,6 +63,7 @@
 #include <sys/un.h>
 #include <re.h>
 #include <baresip.h>
+#include "../t48pq/t48pq.h"
 
 #define DEFAULT_SOCKET "/run/t48-sip/ctrl.sock"
 
@@ -76,6 +86,33 @@ static struct {
 	struct list clients;
 	char path[108];
 } ctl = { .fd = -1 };
+
+/* why each account last failed to register, for clients that arrive later */
+static struct regwhy {
+	const struct ua *ua;
+	char why[80];            /* REGISTER_FAIL's param */
+	char pq[64];             /* t48pq's refusal of its server, or "" */
+} regwhy[16];
+
+
+static struct regwhy *regwhy_of(const struct ua *ua, bool add)
+{
+	struct regwhy *free_one = NULL;
+	size_t i;
+
+	for (i = 0; i < RE_ARRAY_SIZE(regwhy); i++) {
+		if (regwhy[i].ua == ua)
+			return &regwhy[i];
+		if (!regwhy[i].ua && !free_one)
+			free_one = &regwhy[i];
+	}
+	if (add && free_one) {
+		memset(free_one, 0, sizeof(*free_one));
+		free_one->ua = ua;
+	}
+	return add ? free_one : NULL;
+}
+
 
 /* an accept waiting for the caller's PRACK */
 static struct {
@@ -180,6 +217,20 @@ static bool client_send(struct client *c, const struct odict *od)
 }
 
 
+/* the TLS key exchange a registration or call came over, if it did */
+static int add_tls(struct odict *od, const char *group)
+{
+	int err;
+
+	if (!group)
+		return 0;
+	err  = odict_entry_add(od, "tlsgroup", ODICT_STRING, group);
+	err |= odict_entry_add(od, "tlspq", ODICT_BOOL,
+			       t48pq_group_safe(group));
+	return err;
+}
+
+
 /* ---------- how things stand, for a client that has just arrived ---------- */
 
 static bool sync_one(struct client *c, struct ua *ua, struct call *call,
@@ -225,9 +276,36 @@ static bool sync_one(struct client *c, struct ua *ua, struct call *call,
 		err |= odict_entry_add(od, "secure", ODICT_BOOL,
 				       stream_is_secure(
 					       audio_strm(call_audio(call))));
+		err |= add_tls(od, sip_msg_tls_group(call_setup_msg(call)));
+	}
+	else {
+		const struct regwhy *w = regwhy_of(ua, false);
+
+		err |= add_tls(od, ua_tls_group(ua));
+		if (w && !strcmp(type, "REGISTER_FAIL") && w->why[0])
+			err |= odict_entry_add(od, "param", ODICT_STRING,
+					       w->why);
 	}
 	alive = err ? true : client_send(c, od);
 	mem_deref(od);
+	if (alive && !call && !strcmp(type, "REGISTER_FAIL")) {
+		const struct regwhy *w = regwhy_of(ua, false);
+
+		/* and why, if t48pq refused its server */
+		if (w && w->pq[0] && !odict_alloc(&od, 8)) {
+			err  = odict_entry_add(od, "event", ODICT_BOOL, true);
+			err |= odict_entry_add(od, "sync", ODICT_BOOL, true);
+			err |= odict_entry_add(od, "class", ODICT_STRING, "ua");
+			err |= odict_entry_add(od, "type", ODICT_STRING,
+					       "MODULE");
+			err |= odict_entry_add(od, "accountaor", ODICT_STRING,
+					       account_aor(ua_account(ua)));
+			err |= odict_entry_add(od, "param", ODICT_STRING,
+					       w->pq);
+			alive = err ? true : client_send(c, od);
+			mem_deref(od);
+		}
+	}
 	return alive;
 }
 
@@ -524,10 +602,30 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 	/* level meters and RTCP reports are no use to the shell */
 	if (ev == BEVENT_VU_TX || ev == BEVENT_VU_RX || ev == BEVENT_CALL_RTCP)
 		return;
+	/* why an account failed to register, kept for clients to come */
+	if (bevent_get_ua(event) && !bevent_get_call(event)) {
+		const char *t = bevent_get_text(event);
+		struct regwhy *w = regwhy_of(bevent_get_ua(event),
+					     ev == BEVENT_REGISTER_FAIL ||
+					     ev == BEVENT_MODULE);
+
+		if (w && ev == BEVENT_REGISTER_OK)
+			w->why[0] = w->pq[0] = '\0';
+		else if (w && ev == BEVENT_REGISTER_FAIL)
+			str_ncpy(w->why, t ? t : "", sizeof(w->why));
+		else if (w && ev == BEVENT_MODULE && t &&
+			 !strncmp(t, "t48pq,refused,", 14))
+			str_ncpy(w->pq, t, sizeof(w->pq));
+	}
 	if (!list_head(&ctl.clients) || odict_alloc(&od, 8))
 		return;
 	if (odict_entry_add(od, "event", ODICT_BOOL, true) ||
-	    bevent_odict_encode(od, event)) {
+	    bevent_odict_encode(od, event) ||
+	    (bevent_get_call(event) && ev != BEVENT_CALL_CLOSED &&
+	     add_tls(od, sip_msg_tls_group(
+			     call_setup_msg(bevent_get_call(event))))) ||
+	    (ev == BEVENT_REGISTER_OK &&
+	     add_tls(od, ua_tls_group(bevent_get_ua(event))))) {
 		warning("t48ctrl: cannot encode an event\n");
 		mem_deref(od);
 		return;

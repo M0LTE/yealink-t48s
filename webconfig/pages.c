@@ -362,8 +362,9 @@ static void account_advanced(const char *f)
     sip_codecs(val(f, "codecs", ""), order, on);
     sip_codecs_str(order, on, usual, sizeof usual);
     const char *st = val(f, "session_timer", "off"), *rel = val(f, "100rel", "off"), *sr = val(f, "srtp", "off");
+    int pq = !strcmp(val(f, "quantum_safe_only", "off"), "on");
     int changed = val(f, "register_seconds", "")[0] || strcmp(d, "rfc2833") || strcmp(usual, "opus,g722,pcmu,pcma") ||
-                  !keepalive_on(f) || strcmp(st, "off") || strcmp(rel, "off") || strcmp(sr, "off");
+                  !keepalive_on(f) || strcmp(st, "off") || strcmp(rel, "off") || strcmp(sr, "off") || pq;
     int known = 0;
     H("<details class='sub'%r><summary>Advanced</summary><div class='fields'>", changed ? " open" : "");
     field("Registration expiry", "register_seconds", val(f, "register_seconds", ""),
@@ -406,7 +407,10 @@ static void account_advanced(const char *f)
         H("<option value='%s'%r>%s</option>", srtps[i][0], !strcmp(sr, srtps[i][0]) ? " selected" : "", srtps[i][1]);
     }
     if (!known) H("<option value='%s' selected>%s</option>", sr, sr);   /* set by hand in the file: kept */
-    H("</select></label></div></details>");
+    H("</select></label></div>");
+    /* docs/sip.md#quantum-safe */
+    H("<label class='check'><input type='checkbox' name='quantum_safe_only' value='on'%r> Quantum-safe only</label>"
+      "<small class='dim'>Only calls over TLS with a post-quantum key exchange and SRTP.</small></details>", pq ? " checked" : "");
 }
 
 /* The Advanced part of a saved form, checked; 0 and the reason if it will not do */
@@ -765,7 +769,8 @@ static void post_account_save(struct req *r)
     if (ok && rel) ok = set(f, "100rel", rel) == 0;
     if (ok && sr) ok = set(f, "srtp", sr) == 0;
     if (ok && adv) ok = set(f, "register_seconds", regint) == 0 && set(f, "dtmf", dtmf) == 0 && set(f, "codecs", codecs) == 0 &&
-                        set(f, "keepalive", !strcmp(form(r, "keepalive"), "on") ? NULL : "off") == 0;
+                        set(f, "keepalive", !strcmp(form(r, "keepalive"), "on") ? NULL : "off") == 0 &&
+                        set(f, "quantum_safe_only", !strcmp(form(r, "quantum_safe_only"), "on") ? "on" : NULL) == 0;
     if (ok) ok = cfg_set(f, "transport", tr) == 0 && cfg_set(f, "enabled", !strcmp(form(r, "enabled"), "on") ? "on" : "off") == 0;
     if (ok && pw[0]) ok = cfg_set(f, "password", pw) == 0;
     memset(pw, 0, sizeof pw);

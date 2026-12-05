@@ -58,6 +58,8 @@ struct call {
     int outgoing, answered, ringing, rejected;
     int held, remote_held;
     int secure;                /* its audio is SRTP (issue #78): CALL_MENC, or "secure" in a sync */
+    int tlspq;                 /* its SIP came over TLS with a post-quantum key exchange: "tlspq" (docs/sip.md#quantum-safe) */
+    int pq_refused;            /* out, not yet answered: t48pq refused it, or its server's connection */
     long long t_established;
     long long fwd_at;          /* ringing: when No answer forwarding sends it on, 0 never */
     int redirects;             /* out: how many times the far end has forwarded it (3xx) */
@@ -118,6 +120,13 @@ struct acct {
     char name[ACCT_NAME_MAX];  /* what the screens call it: its label, or its domain made short (names.c) */
     int inband;                /* DTMF as tones in the audio, made by t48audio (issue #77) */
     int keys_safe;             /* SRTP keys never travel in clear: SDES over TLS, or DTLS-SRTP (issue #78) */
+    /* quantum-safe (docs/sip.md#quantum-safe) */
+    int sdes_tls;              /* SDES keys inside its TLS connection: TLS, and SRTP not DTLS-SRTP */
+    int pq_only;               /* Quantum-safe only: anything else is refused */
+    int pq_ready;              /* its calls are SRTP whenever they happen: Compulsory, or made so by Quantum-safe only */
+    int tlspq;                 /* registered over a post-quantum key exchange: "tlspq" on REGISTER_OK */
+    int pq_refused;            /* Quantum-safe only, and its server chose a classic one (t48pq,refused) */
+    char tlsgroup[32];         /* that key exchange, for the log */
     char aor[140];             /* "sip:user@domain", as baresip names it */
     enum reg reg;
     char why[64];
@@ -228,6 +237,14 @@ static const char *acct_label(int i)
 }
 
 /* the account baresip means by "sip:user@domain;..." */
+/* Quantum-safe only (docs/sip.md#quantum-safe), and it cannot be: t48-sip does not start it (not TLS,
+ * or DTLS-SRTP), its server chose a classic key exchange, or it registered over one */
+static int acct_pq_bad(int i)
+{
+    const struct acct *a = &A[i];
+    return a->pq_only && (!a->pq_ready || a->pq_refused || (a->reg == REG_OK && !a->tlspq));
+}
+
 static int acct_by_aor(const char *aor)
 {
     int only = -1, n = 0;
@@ -253,7 +270,11 @@ static void load_accounts(void)
         cfg_get(f, "label", a->label, sizeof a->label);
         cfg_get(f, "voicemail", a->voicemail, sizeof a->voicemail);
         a->inband = !strcmp(cfg_str(f, "dtmf", ""), "inband");
-        a->keys_safe = !strcmp(cfg_str(f, "transport", "udp"), "tls") || !strcmp(cfg_str(f, "srtp", "off"), "dtls");
+        const char *tr = cfg_str(f, "transport", "udp"), *sr = cfg_str(f, "srtp", "off");
+        a->keys_safe = !strcmp(tr, "tls") || !strcmp(sr, "dtls");
+        a->sdes_tls = !strcmp(tr, "tls") && strcmp(sr, "dtls");
+        a->pq_only = !strcmp(cfg_str(f, "quantum_safe_only", "off"), "on");
+        a->pq_ready = a->sdes_tls && (a->pq_only || !strcmp(sr, "compulsory"));
         a->used = a->user[0] && a->domain[0];
         a->ringtone = ringtone_code(cfg_str(f, "ringtone", "standard"));
         /* forwarding: each kind on, and with somewhere to go */
@@ -278,6 +299,9 @@ static void load_accounts(void)
             a->reg = was.reg;
             a->msgs = was.msgs;
             snprintf(a->why, sizeof a->why, "%s", was.why);
+            a->tlspq = was.tlspq;
+            a->pq_refused = was.pq_refused;
+            snprintf(a->tlsgroup, sizeof a->tlsgroup, "%s", was.tlsgroup);
         }
     }
     /* names for the screens, worked out together so that two the same can be told apart */
@@ -626,6 +650,16 @@ static void place_call(const char *number, int route, int acct)
         finish("No service", NULL, T48AC_TONE_ERROR);
         return;
     }
+    int from = acct < 0 || acct >= MAX_ACCTS || !A[acct].on ? def_acct : acct;
+    if (acct_pq_bad(from)) {
+        /* quantum-safe only and not quantum-safe: nothing is sent */
+        P.c.outgoing = 1;
+        P.c.acct = from;
+        set_peer(&P.c, n, NULL);
+        logmsg("phone: call to %s not made: account %d is quantum-safe only and not quantum-safe", n, from + 1);
+        finish("Not quantum-safe", NULL, T48AC_TONE_ERROR);
+        return;
+    }
     dial_out(n, acct);
     set_state(PH_OUTGOING);
 }
@@ -767,12 +801,13 @@ static void call_closed(const char *why)
 {
     if (P.st == PH_INCOMING) { finish("Missed call", NULL, T48AC_TONE_OFF); return; }
     if (P.st == PH_INCALL) {
-        finish(strstr(why, "ransfer") ? "Transferred" : "Call ended", NULL, T48AC_TONE_OFF);
+        finish(P.c.pq_refused ? "Not quantum-safe" : strstr(why, "ransfer") ? "Transferred" : "Call ended", NULL, T48AC_TONE_OFF);
         return;
     }
     /* An outgoing call that never connected. The far end's words stay in the log; the screen
      * says what they mean, and the status where it is a fault worth quoting. */
     if (P.c.redirects > MAX_REDIRECTS) { finish("Call failed", "Forwarded too often", T48AC_TONE_ERROR); return; }
+    if (P.c.pq_refused) { logmsg("phone: call failed: %.200s", why); finish("Not quantum-safe", NULL, T48AC_TONE_ERROR); return; }
     char reason[40], status[16] = "";
     int sip, cause, busy = call_fail_reason(why, reason, sizeof reason, &sip, &cause);
     logmsg("phone: call failed: %.200s", why[0] ? why : "no reason given");
@@ -957,6 +992,51 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         snprintf(A[acct].why, sizeof A[acct].why, "%s", param);
         if (A[acct].reg != REG_OK) A[acct].msgs = 0;
         if (A[acct].reg != was) logmsg("phone: account %d registration %s %s", acct + 1, type + (type[0] == 'R' ? 9 : 0), param);
+        if (A[acct].reg == REG_OK) {
+            /* quantum-safe: the key exchange of the connection it registered over */
+            char g[32] = "";
+            int pq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
+            t48_json_str(t48_json_get(j, e, "tlsgroup"), e, g, sizeof g);
+            if (pq != A[acct].tlspq || strcmp(g, A[acct].tlsgroup))
+                logmsg("phone: account %d %s over %s", acct + 1, pq ? "quantum-safe" : "not quantum-safe", g[0] ? g : "no TLS");
+            A[acct].tlspq = pq;
+            A[acct].pq_refused = 0;
+            snprintf(A[acct].tlsgroup, sizeof A[acct].tlsgroup, "%s", g);
+        } else if (A[acct].reg == REG_NONE) {
+            A[acct].tlspq = 0;
+        }
+        update_lamps();
+        changed();
+        return;
+    }
+    /* t48pq's refusals (docs/sip.md#quantum-safe): "t48pq,refused,x25519", "t48pq,call_refused,x25519" */
+    if (!strcmp(type, "MODULE") && !strncmp(param, "t48pq,", 6)) {
+        const char *what = param + 6, *data = strchr(what, ',');
+        if (acct < 0) return;
+        data = data ? data + 1 : "";
+        if (!strncmp(what, "refused,", 8)) {
+            if (!A[acct].pq_refused) logmsg("phone: account %d not quantum-safe: its server chose %s", acct + 1, data);
+            A[acct].pq_refused = 1;
+            A[acct].tlspq = 0;
+            snprintf(A[acct].tlsgroup, sizeof A[acct].tlsgroup, "%s", data);
+        } else if (!strncmp(what, "call_refused,", 13)) {
+            /* "DTLS-SRTP", or for a call in that never rang "x25519,sip:1003@example.com" */
+            const char *from = strchr(data, ',');
+            logmsg("phone: call refused, not quantum-safe (%s)", data);
+            if (from && !sync) {
+                /* the list says it came */
+                char who[64];
+                uri_user(from + 1, who, sizeof who);
+                if (who[0]) history_add('m', who, contacts_name(who) ? contacts_name(who) : "", 0, acct);
+            }
+        }
+        {
+            /* the call being made: its account's server refused, or this very call */
+            char id[160] = "";
+            t48_json_str(t48_json_get(j, e, "id"), e, id, sizeof id);
+            if (P.c.acct == acct && ((P.st == PH_OUTGOING && !P.c.answered && !id[0]) || (id[0] && !strcmp(id, P.c.id))))
+                P.c.pq_refused = 1;
+        }
         update_lamps();
         changed();
         return;
@@ -1085,6 +1165,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         P.c.outgoing = out;
         P.c.held = t48_json_true(t48_json_get(j, e, "onhold"), e);
         P.c.secure = t48_json_true(t48_json_get(j, e, "secure"), e);
+        P.c.tlspq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
         logmsg("phone: picking up a call that was already there (%s)", type);
         if (!strcmp(type, "ESTABLISHED")) {
             established();
@@ -1109,6 +1190,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         P.o.t_established = t48_now_ms() - (long long)(secs * 1000);
         P.o.held = 1;
         P.o.secure = t48_json_true(t48_json_get(j, e, "secure"), e);
+        P.o.tlspq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
         P.o_st = O_HELD;
         /* the one the owner was talking to is the one in front */
         if (P.c.held && !t48_json_true(t48_json_get(j, e, "onhold"), e)) {
@@ -1130,6 +1212,12 @@ void phone_sip_event(const char *type, const char *j, const char *e)
     }
     if (!ours) return;
     if (sync) P.c.secure = t48_json_true(t48_json_get(j, e, "secure"), e);
+    /* the key exchange its SIP came over, once known: with the INVITE in, the 2xx out */
+    if (t48_json_get(j, e, "tlsgroup")) {
+        int pq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
+        if (pq && !P.c.tlspq) logmsg("phone: the call's SIP is quantum-safe");
+        P.c.tlspq = pq;
+    }
 
     if (!strcmp(type, "MENC")) {
         if (menc_secure(param) && !P.c.secure) {
@@ -1734,18 +1822,33 @@ static int call_encrypted(const struct call *c)
     return c->secure && c->acct >= 0 && c->acct < MAX_ACCTS && A[c->acct].keys_safe;
 }
 
+/* and quantum-safe to the server: SDES keys, inside TLS with a post-quantum key exchange (docs/sip.md#quantum-safe) */
+static int call_pq(const struct call *c)
+{
+    return call_encrypted(c) && c->tlspq && A[c->acct].sdes_tls;
+}
+
 static void chips(int cx, int x, int y)
 {
-    const char *t[5];
-    int role[5], n = 0, w = 0;
+    const char *t[6];
+    int role[6], n = 0, w = 0;
 
     if (P.route) { t[n] = route_labels[P.route]; role[n++] = B_GO; }
     if (P.muted) { t[n] = "Muted"; role[n++] = B_STOP; }
     if (P.c.held) { t[n] = "On hold"; role[n++] = B_LIT; }
     if (P.c.remote_held) { t[n] = "Held remotely"; role[n++] = B_LIT; }
     /* SDES over UDP or TCP sends the keys in clear in the SDP: SRTP, but not called encrypted */
+    int enc = n;
     if (call_encrypted(&P.c)) { t[n] = "Encrypted"; role[n++] = B_GO; }
+    /* quantum-safe to the server (docs/sip.md#quantum-safe); it is encrypted too, so where there is
+     * no room for both (the small screen, muted or held) it stands alone */
+    if (call_pq(&P.c)) { t[n] = "Quantum-safe to server"; role[n++] = B_GO; }
     for (int i = 0; i < n; i++) w += ui_tag_width(t[i]) + (i ? (SMALL ? 14 : 20) : 0);
+    if (call_pq(&P.c) && w > SW - 24) {
+        w -= ui_tag_width(t[enc]) + (SMALL ? 14 : 20);
+        t[enc] = t[enc + 1];
+        n--;
+    }
     if (cx >= 0) x = cx - w / 2;
     for (int i = 0; i < n; i++) x = ui_tag(x, y, t[i], role[i]);
 }
@@ -2443,7 +2546,9 @@ int phone_missed(void) { return P.missed; }
 static void acct_status(int i, char *out, size_t n, uint32_t *colour, const char *name)
 {
     *colour = C_DIM;
-    if (A[i].reg == REG_OK) { snprintf(out, n, "%s", name); *colour = C_GOOD; }
+    if (acct_pq_bad(i)) { snprintf(out, n, "%s: not quantum-safe", name); *colour = C_BAD; }
+    else if (A[i].reg == REG_OK && A[i].tlspq && A[i].pq_ready) { snprintf(out, n, "%s: quantum-safe", name); *colour = C_GOOD; }
+    else if (A[i].reg == REG_OK) { snprintf(out, n, "%s", name); *colour = C_GOOD; }
     else if (A[i].reg == REG_FAIL) { snprintf(out, n, "%s: not registered", name); *colour = C_BAD; }
     else if (A[i].reg == REG_TRYING) { snprintf(out, n, "%s: registering", name); *colour = C_ACCENT; }
     else snprintf(out, n, "%s: off", name);
@@ -2456,8 +2561,10 @@ void phone_account_text(char *out, size_t n, uint32_t *colour)
     *colour = C_DIM;
     if (A[def_acct].used) snprintf(acc, sizeof acc, "%s", A[def_acct].name);
     else snprintf(acc, sizeof acc, "Account");
-    if (!opt.sip || !sipc_connected()) { snprintf(out, n, "No service"); *colour = C_BAD; }
-    else if (!A[def_acct].on || A[def_acct].reg == REG_NONE) snprintf(out, n, "No account");
+    /* Quantum-safe only on an account t48-sip will not start: baresip may not be running at all */
+    if (A[def_acct].on && A[def_acct].pq_only && !A[def_acct].pq_ready) acct_status(def_acct, out, n, colour, acc);
+    else if (!opt.sip || !sipc_connected()) { snprintf(out, n, "No service"); *colour = C_BAD; }
+    else if (!A[def_acct].on || (A[def_acct].reg == REG_NONE && !acct_pq_bad(def_acct))) snprintf(out, n, "No account");
     else acct_status(def_acct, out, n, colour, acc);
 }
 
@@ -2501,6 +2608,7 @@ const char *phone_state(const char *key)
     if (!strcmp(key, "hold")) return P.c.held ? "1" : "0";
     if (!strcmp(key, "secure")) return P.c.secure ? "1" : "0";
     if (!strcmp(key, "encrypted")) return call_encrypted(&P.c) ? "1" : "0";
+    if (!strcmp(key, "quantumsafe")) return call_pq(&P.c) ? "1" : "0";
     if (!strcmp(key, "keypad")) return P.keypad ? "1" : "0";
     if (!strcmp(key, "xfer")) return P.xfer ? "1" : "0";
     if (!strcmp(key, "number")) return P.number[0] ? P.number : "-";
@@ -2529,6 +2637,12 @@ const char *phone_state(const char *key)
         int i = key[3] ? atoi(key + 4) - 1 : def_acct;
         if (i < 0 || i >= MAX_ACCTS || !A[i].on) return "none";
         return A[i].reg == REG_OK ? "ok" : A[i].reg == REG_FAIL ? "fail" : A[i].reg == REG_TRYING ? "trying" : "none";
+    }
+    /* quantum-safe, account N (docs/sip.md#quantum-safe): yes, bad (quantum-safe only and it is not), or no */
+    if (!strncmp(key, "pq.", 3)) {
+        int i = atoi(key + 3) - 1;
+        if (i < 0 || i >= MAX_ACCTS || !A[i].on) return "no";
+        return acct_pq_bad(i) ? "bad" : A[i].reg == REG_OK && A[i].tlspq && A[i].pq_ready ? "yes" : "no";
     }
     if (!strcmp(key, "accounts")) { snprintf(b, sizeof b, "%d", accts_on()); return b; }
     /* what the screens call account N, and the status bar's line */
