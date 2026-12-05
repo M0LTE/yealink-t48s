@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Quantum-safe on the small screen (docs/sip.md#quantum-safe): the account's line in the header, the
+# call's tag beside Encrypted, Quantum-safe only from the soft keys, and a call it refuses.
+run ./t48-config --config simdata/config set sip transport tls
+run ./t48-config --config simdata/config set sip srtp compulsory
+wait 1500
+waitstate reg ok 3000
+run sh -c "echo tls X25519MLKEM768 > simdata/sip.sock.cmd"
+waitstate pq.1 yes 3000
+expectstate acct.line example.org:_quantum-safe
+wait 200
+shot shots/t46s-idle-quantum-safe.png
+key 1
+key 0
+key 0
+key 2
+key soft1
+waitstate phone incall 4000
+expectstate quantumsafe 0
+run sh -c "echo secure > simdata/sip.sock.cmd"
+waitstate quantumsafe 1 3000
+expectstate encrypted 1
+wait 600
+shot shots/t46s-in-call-quantum-safe.png
+# muted as well: every tag still fits
+key soft1
+expectstate mute 1
+wait 200
+shot shots/t46s-in-call-quantum-safe-muted.png
+key soft1
+key soft4
+waitstate phone ended 3000
+key soft4
+waitstate phone idle 3000
+# Quantum-safe only, and the server chose x25519
+key soft4
+expect settings
+key soft1
+expectstate settings.page accounts
+key soft1
+expectstate settings.page sip
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Advanced
+key soft1
+expectstate settings.page sipadvanced
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Quantum-safe_only
+expectstate soft1 Turn_on
+key soft1
+expectstate cfg.sip.quantum_safe_only on
+wait 200
+shot shots/t46s-settings-account-quantum-safe.png
+key soft4
+key soft4
+key soft4
+key soft4
+expect idle
+run sh -c "echo tls x25519 > simdata/sip.sock.cmd"
+waitstate pq.1 bad 3000
+expectstate acct.line example.org:_not_quantum-safe
+wait 200
+shot shots/t46s-idle-not-quantum-safe.png
+key 1
+key 0
+key 0
+key 2
+key soft1
+waitstate phone ended 3000
+expectstate ended Not_quantum-safe
+wait 200
+shot shots/t46s-call-not-quantum-safe.png
+key x
+waitstate phone idle 3000
+quit

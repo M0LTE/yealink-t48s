@@ -34,7 +34,7 @@ Open that address in a browser. A browser the phone has not seen gets one page o
 | Page | What it does |
 |---|---|
 | Overview | where things stand, a tile for each page. Do not disturb, and an account that forwards every call, as DND and FWD on the phone's home screen; an update the daily check found, and the count of app updates, as the home screen's notices |
-| Accounts | Do not disturb, on and off: the same switch as Right on the home screen. The SIP accounts that are set and one to add, up to 16, each headed by what the phone calls it (its Account name, or its domain: [phone.md](phone.md#several-accounts)): every field the phone's screen has, ringtone and call forwarding included (an account that forwards every call says Forwarding), and the account's Advanced (registration expiry, DTMF, codecs with Up and Down, NAT keepalive, session timer, 100rel, SRTP), folded until one is changed. A custom ringtone: a WAV of up to 2 MB, made into the phone's format here ([phone.md](phone.md#ringtones)), or removed. The default account. Remove. The page's own Advanced: the dial plan ([phone.md](phone.md#dial-plan)), Block direct calls ([sip.md](sip.md#block-direct-calls)), and Certificates: root certificates for SIP over TLS, PEM or DER, listed with issuer and expiry, each with Remove; a file over 64 KB, one holding a private key, or a certificate that is not a root is refused ([sip.md](sip.md#certificates)) |
+| Accounts | Do not disturb, on and off: the same switch as Right on the home screen. The SIP accounts that are set and one to add, up to 16, each headed by what the phone calls it (its Account name, or its domain: [phone.md](phone.md#several-accounts)): every field the phone's screen has, ringtone and call forwarding included (an account that forwards every call says Forwarding), and the account's Advanced (registration expiry, DTMF, codecs with Up and Down, NAT keepalive, session timer, 100rel, SRTP, Quantum-safe only), folded until one is changed. A custom ringtone: a WAV of up to 2 MB, made into the phone's format here ([phone.md](phone.md#ringtones)), or removed. The default account. Remove. The page's own Advanced: the dial plan ([phone.md](phone.md#dial-plan)), Block direct calls ([sip.md](sip.md#block-direct-calls)), and Certificates: root certificates for SIP over TLS, PEM or DER, listed with issuer and expiry, each with Remove; a file over 64 KB, one holding a private key, or a certificate that is not a root is refused ([sip.md](sip.md#certificates)) |
 | Network | DHCP, or a fixed address, netmask, gateway and DNS server |
 | Date and time | the time zone, from the phone's list, or a TZ string for a place the list lacks |
 | Sound and screen | ringer, handset, speaker and headset levels; the loudspeaker's limit, Standard or lifted 3 to 9 dB for a phone on a 5 V supply of 1.5 A or more, with a warning ([audiod.md](audiod.md#the-loudspeakers-limit)); brightness, and when the screen dims and goes off; the theme, which the page wears too ([design](design/README.md)) |
@@ -208,7 +208,7 @@ And one in the shell that the test rig found: a touch in line with the last touc
 ## Not done
 
 - HTTPS.
-- The registration state of each account (the phone's screen has it; the page does not ask the shell).
+- The registration state of each account, and whether it is quantum-safe (the phone's screen has both; the page does not ask the shell).
 - Anything about a call in progress.
 - Uploading an app package from the computer.
 - A page per account for a narrow screen; many accounts on one page is long.

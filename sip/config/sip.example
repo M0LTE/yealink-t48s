@@ -27,6 +27,8 @@ domain=sip.example.com
 # 100rel=off              reliable provisional responses (PRACK): off, on or required
 # srtp=optional           media encryption: off (not set), optional (SRTP when the far
 #                         end takes it), compulsory (no call without SRTP) or dtls (DTLS-SRTP)
+# quantum_safe_only=on    only quantum-safe calls: TLS with a post-quantum key exchange and
+#                         SRTP Compulsory; anything else is refused (docs/sip.md#quantum-safe)
 # ringtone=chime          standard, long, chime, pulse, or custom (the web setup page)
 # forward_always=on       call forwarding, each kind on or off with its own number
 # forward_always_to=1003

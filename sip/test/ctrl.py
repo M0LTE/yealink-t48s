@@ -37,11 +37,13 @@ class Ctrl:
                 raise SystemExit(f"{self.name}: control socket closed")
             self.buf += d
 
-    def cmd(self, command, params=None, timeout=5):
+    def cmd(self, command, params=None, timeout=5, account=None):
         self.tok += 1
         m = {"command": command, "token": str(self.tok)}
         if params is not None:
             m["params"] = params
+        if account is not None:
+            m["account"] = account
         b = json.dumps(m).encode()
         self.s.sendall(b"%d:%s," % (len(b), b))
         end = time.time() + timeout

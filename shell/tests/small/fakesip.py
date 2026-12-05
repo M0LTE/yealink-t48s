@@ -6,7 +6,15 @@ SOCKET.cmd is done and the file removed:
     incoming NUMBER [NAME]    a call comes in
     secure                    every call's audio is now SRTP (CALL_MENC, issue #78)
     refuse REASON...          the next call dialled is refused with that reason, as baresip gives it
-    register AOR              that account is registered too"""
+    register AOR              that account is registered too
+    tls GROUP                 registrations and calls are over TLS with that key exchange (tlsgroup,
+                              tlspq: docs/sip.md#quantum-safe); every account registers again
+    pqrefused GROUP           t48pq refuses the first account's server, which chose GROUP: the
+                              account's registration fails, and so does the next call dialled
+    limited                   t48pq says the call up cannot be held or transferred
+    unsafe                    t48pq says the call's keys went over UDP: no longer quantum-safe
+    transfer NUMBER           the far end transfers us: baresip's new call to NUMBER, plain RTP
+                              over no TLS, takes the place of the one up"""
 import json
 import os
 import select
@@ -24,6 +32,8 @@ srv.listen(1)
 calls = {}      # id -> the event fields of that call
 answer_at = {}  # id -> when a dialled call is answered
 refuse = None   # the reason the next dialled call is refused with
+tls = {}        # tlsgroup and tlspq of registrations and calls, once "tls" has said
+pqrefused = None
 serial = 0
 
 
@@ -36,7 +46,7 @@ def new_call(direction, number, name=""):
     global serial
     serial += 1
     call = dict(event=True, id=f"call-{serial}", direction=direction, accountaor=aors[0],
-                peeruri=f"sip:{number}@pbx.example.org", param="")
+                peeruri=f"sip:{number}@pbx.example.org", param="", **tls)
     if name:
         call["peerdisplayname"] = name
     calls[call["id"]] = call
@@ -46,7 +56,7 @@ def new_call(direction, number, name=""):
 while True:
     c, _ = srv.accept()
     for aor in aors:
-        send(c, event=True, type="REGISTER_OK", accountaor=aor, param="200 OK")
+        send(c, event=True, type="REGISTER_OK", accountaor=aor, param="200 OK", **tls)
     buf = b""
     try:
         while True:
@@ -66,9 +76,34 @@ while True:
                 elif words and words[0] == "register":
                     aors.append(words[1])
                     send(c, event=True, type="REGISTER_OK", accountaor=words[1], param="200 OK")
+                elif words and words[0] == "tls":
+                    tls = dict(tlsgroup=words[1], tlspq="MLKEM" in words[1].upper())
+                    pqrefused = None
+                    for aor in aors:
+                        send(c, event=True, type="REGISTER_OK", accountaor=aor, param="200 OK", **tls)
+                elif words and words[0] == "pqrefused":
+                    pqrefused = words[1]
+                    send(c, event=True, type="MODULE", accountaor=aors[0], param=f"t48pq,refused,{pqrefused}")
+                    send(c, event=True, type="REGISTER_FAIL", accountaor=aors[0], param="Key was rejected by service [129]")
                 elif words and words[0] == "secure":
                     for call in calls.values():
+                        call["secure"] = True
                         send(c, type="CALL_MENC", **dict(call, param="0,audio,AES_CM_128_HMAC_SHA1_80"))
+                elif words and words[0] == "limited":
+                    for call in calls.values():
+                        send(c, type="MODULE", **dict(call, param="t48pq,limited,no Record-Route"))
+                elif words and words[0] == "unsafe":
+                    for call in calls.values():
+                        send(c, type="MODULE", **dict(call, param="t48pq,unsafe,UDP"))
+                elif words and words[0] == "transfer":
+                    old = list(calls)
+                    call = new_call("outgoing", words[1])
+                    for k in ("tlsgroup", "tlspq"):
+                        call.pop(k, None)
+                    call["secure"] = False
+                    send(c, type="CALL_ESTABLISHED", **call)
+                    for cid in old:
+                        send(c, type="CALL_CLOSED", **dict(calls.pop(cid), param="Call transferred"))
             if not select.select([c], [], [], 0.05)[0]:
                 continue
             d = c.recv(4096)
@@ -83,7 +118,14 @@ while True:
                 send(c, response=True, ok=True, token=msg.get("token", ""), data="")
                 what, arg = msg.get("command"), msg.get("params") or ""
                 print(f"fakesip: {what} {arg}", file=sys.stderr, flush=True)
-                if what == "dial" and refuse is not None:
+                if what == "dial" and pqrefused is not None:
+                    # as t48pq: the connection to the server is refused before the INVITE goes
+                    call = new_call("outgoing", arg)
+                    calls.pop(call["id"])
+                    send(c, type="CALL_OUTGOING", **call)
+                    send(c, event=True, type="MODULE", accountaor=aors[0], param=f"t48pq,refused,{pqrefused}")
+                    send(c, type="CALL_CLOSED", **dict(call, param="Key was rejected by service [129]"))
+                elif what == "dial" and refuse is not None:
                     call = new_call("outgoing", arg)
                     calls.pop(call["id"])
                     send(c, type="CALL_OUTGOING", **call)

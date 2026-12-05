@@ -24,11 +24,37 @@ the audio.
     rel100              send 183 reliably first (needs the caller's support)
     slow-update         answer UPDATE with 100 Trying, then 200 half a second later
     hold=SECONDS        how long to wait for refreshes and the BYE (default 10)
+    savp-nokey          answer RTP/SAVP with no a=crypto (quantum-safe test)
+    early183            first 183 with that SDP, then wait for CANCEL (hold is the limit)
+  for both, in the quantum-safe test:
+    crypto=good|badlen|badfirst  RTP/SAVP with an SDES key of the right length, a short
+                        one, or a short one first and a good one after it
+    callid=long         (call) a Call-ID of 300 characters
+    to=URI              (call) this To, not the target
+    refresh-to=HOST:PORT  (call) the re-INVITE straight there over UDP
+  "rtp in N" at the end: RTP packets the far end sent us
 """
-import random, re, socket, sys, threading, time
+import base64, random, re, socket, sys, threading, time
 
 SDP = ("v=0\r\no=uac 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
        "m=audio %d RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n")
+
+
+def sdp_for(o):
+    """The SDP this far end sends: plain PCMU, or for the quantum-safe test
+    (docs/sip.md#quantum-safe) RTP/SAVP with no key, a good key or one of
+    the wrong length"""
+    crypto = o.get("crypto")
+    if not crypto and not o.get("savp-nokey"):
+        return SDP
+    s = SDP.replace("RTP/AVP", "RTP/SAVP")
+    if crypto:
+        def line(tag, n):
+            key = base64.b64encode(bytes(random.getrandbits(8) for _ in range(n))).decode()
+            return "a=crypto:%d AES_CM_128_HMAC_SHA1_80 inline:%s\r\n" % (tag, key)
+        lines = {"good": line(1, 30), "badlen": line(1, 20), "badfirst": line(1, 20) + line(2, 30)}[crypto]
+        s = s.replace("a=sendrecv\r\n", lines + "a=sendrecv\r\n")
+    return s
 
 
 def parse(data):
@@ -60,6 +86,7 @@ class Peer:
         self.cseq = 1
         self.tag = "%08x" % random.getrandbits(32)
         self.rtp = port + 1000
+        self.rtp_in = 0
         self.slow_update = False
 
     def send_audio(self, sdp):
@@ -74,11 +101,18 @@ class Peer:
         def run():
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.bind(("127.0.0.1", self.rtp))
+            s.setblocking(False)
             seq, ts, ssrc = 0, 0, random.getrandbits(32)
             while True:
                 s.sendto(bytes([0x80, 0, seq >> 8, seq & 255]) + ts.to_bytes(4, "big")
                          + ssrc.to_bytes(4, "big") + b"\xff" * 160, self.audio)
                 seq, ts = (seq + 1) & 0xffff, (ts + 160) & 0xffffffff
+                try:
+                    while True:      # what the far end sends us: counted
+                        s.recv(2048)
+                        self.rtp_in += 1
+                except (BlockingIOError, OSError):
+                    pass
                 time.sleep(0.02)
         threading.Thread(target=run, daemon=True).start()
 
@@ -125,12 +159,13 @@ class Peer:
 
 
 def opts(args):
-    o = {"hdr": [], "refresh": [], "hold": None, "answer-after": None, "expect-bye": False, "rel100": False, "no-update": False, "slow-update": False}
+    o = {"hdr": [], "refresh": [], "hold": None, "answer-after": None, "expect-bye": False, "rel100": False, "no-update": False,
+         "slow-update": False, "savp-nokey": False, "early183": False, "crypto": None, "to": None, "refresh-to": None, "callid": None}
     for a in args:
         k, _, v = a.partition("=")
         if k in ("hdr", "refresh"):
             o[k].append(v)
-        elif k in ("expect-bye", "rel100", "no-update", "slow-update"):
+        elif k in ("expect-bye", "rel100", "no-update", "slow-update", "savp-nokey", "early183"):
             o[k] = True
         else:
             o[k] = v
@@ -141,12 +176,14 @@ def call(target, port, o):
     p = Peer(port)
     m = re.match(r"sip:([^@]+)@([^:;>]+):(\d+)", target)
     dest = (m.group(2), int(m.group(3)))
-    callid = "%08x@uac" % random.getrandbits(32)
+    # callid=long: 300 characters, as a far end may choose
+    callid = ("%0300x" % random.getrandbits(1200) if o["callid"] == "long" else "%08x" % random.getrandbits(32)) + "@uac"
     frm = "<sip:uac@127.0.0.1:%d>;tag=%s" % (port, p.tag)
-    to = "<%s>" % target
+    to = "<%s>" % (o["to"] or target)
     route_set, remote = [], target
+    sdp = sdp_for(o)
 
-    def request(method, uri, body="", extra="", cseq=None, branch=None):
+    def request(method, uri, body="", extra="", cseq=None, branch=None, to_addr=None):
         if cseq is None:
             p.cseq += 1
             cseq = p.cseq
@@ -158,12 +195,12 @@ def call(target, port, o):
         if body:
             text += "Content-Type: application/sdp\r\n"
         text += "Content-Length: %d\r\n\r\n%s" % (len(body), body)
-        p.send(text, dest)
+        p.send(text, to_addr or dest)
         return cseq
 
-    def transaction(method, body="", extra="", timeout=5):
+    def transaction(method, body="", extra="", timeout=5, to_addr=None):
         """Send a request in the dialog and wait for its final answer."""
-        cseq = request(method, remote, body, extra)
+        cseq = request(method, remote, body, extra, to_addr=to_addr)
         end = time.time() + timeout
         while time.time() < end:
             r = p.recv(end - time.time())
@@ -183,7 +220,7 @@ def call(target, port, o):
     extra = "".join("%s\r\n" % x.replace(":", ": ", 1) for x in o["hdr"])
     extra += "Allow: INVITE, ACK, BYE, CANCEL, OPTIONS, %sPRACK\r\n" % ("" if o["no-update"] else "UPDATE, ")
     ibranch = "z9hG4bK%08x" % random.getrandbits(32)
-    icseq = request("INVITE", target, SDP % p.rtp, extra, cseq=1, branch=ibranch)
+    icseq = request("INVITE", target, sdp % p.rtp, extra, cseq=1, branch=ibranch)
     answered = False
     end = time.time() + 15
     final = None
@@ -250,8 +287,14 @@ def call(target, port, o):
         if kind == "update":
             c, rh, _ = transaction("UPDATE", extra=routes + se)
         elif kind == "reinvite":
-            c, rh, _ = transaction("INVITE", SDP % p.rtp, extra=routes + se)
-            request("ACK", remote, extra=routes, cseq=p.cseq)
+            # refresh-to: straight to that address over UDP, not through the proxy
+            direct = None
+            if o["refresh-to"]:
+                hp = o["refresh-to"].rsplit(":", 1)
+                direct = (hp[0], int(hp[1]))
+            c, rh, _ = transaction("INVITE", sdp % p.rtp, extra=("" if direct else routes) + se, to_addr=direct)
+            if c:
+                request("ACK", remote, extra=routes, cseq=p.cseq, to_addr=direct)
         else:
             c, rh, rb = transaction("INVITE", extra=routes + se)
             request("ACK", remote, SDP % p.rtp, extra=routes, cseq=p.cseq)
@@ -262,6 +305,7 @@ def call(target, port, o):
         if r and not r[0].startswith("SIP/2.0"):
             if p.answer_request(r[0], r[1], r[2], r[3]) == "BYE":
                 print("far end hung up after %.0f s" % (time.time() - t0), flush=True)
+                print("rtp in %d" % p.rtp_in, flush=True)
                 return 0
     if o["expect-bye"]:
         print("no BYE in %.0f s" % hold, flush=True)
@@ -297,7 +341,24 @@ def answer(port, o):
                 if r2 and r2[0].startswith("PRACK"):
                     p.reply(r2[0], r2[1], r2[3], 200, "OK")
                     print("got PRACK rack=%s" % hdr(r2[1], "rack"), flush=True)
-            body200 = "" if o["rel100"] else SDP % p.rtp
+            sdp = sdp_for(o)
+            if o["early183"]:
+                # early media with no key, then wait: the caller must give up
+                p.reply(first, h, src, 183, "Session Progress", "", sdp % p.rtp)
+                p.send_audio(body)
+                print("sent 183 sdp", flush=True)
+                stop = time.time() + hold
+                while time.time() < stop:
+                    r2 = p.recv(stop - time.time())
+                    if r2 and r2[0].startswith("CANCEL"):
+                        p.reply(r2[0], r2[1], r2[3], 200, "OK")
+                        p.reply(first, h, src, 487, "Request Terminated")
+                        print("got CANCEL", flush=True)
+                        break
+                time.sleep(0.5)
+                print("rtp in %d" % p.rtp_in, flush=True)
+                return 0
+            body200 = "" if o["rel100"] else sdp % p.rtp
             p.reply(first, h, src, 200, "OK", extra + "Allow: INVITE, ACK, BYE, CANCEL, OPTIONS, UPDATE, PRACK\r\n", body200)
             p.send_audio(body)
             end = time.time() + hold
@@ -305,6 +366,7 @@ def answer(port, o):
         m = p.answer_request(first, h, body, src)
         if m == "BYE":
             print("got BYE", flush=True)
+            print("rtp in %d" % p.rtp_in, flush=True)
             return 0
 
 

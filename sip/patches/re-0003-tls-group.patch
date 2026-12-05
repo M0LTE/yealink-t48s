@@ -1,0 +1,391 @@
+The TLS key exchange of each SIP connection, and a say on every message
+before it is sent, for quantum-safe calls, docs/sip.md#quantum-safe.
+
+tls_group_name gives a TLS connection's negotiated key exchange group by
+OpenSSL's name ("X25519MLKEM768", "x25519"), and sip_msg_tls_group the
+same for the connection a SIP message came on. sip_set_tls_handler sets a
+handler told about each TLS connection once its handshake is done (the
+peer, the host name its certificate was checked against, the group); a
+non-zero return closes it. sip_set_send_handler sets a handler asked about
+each message, request or response, just before it is sent, on any
+transport, over a new connection (when its handshake is done) or one
+already open, whoever opened it and for whatever name: the transport, the
+peer, the host name, the TLS group and the message. A non-zero return
+refuses the message and nothing of it is sent.
+
+SPDX-License-Identifier: BSD-3-Clause
+
+diff --git a/include/re_sip.h b/include/re_sip.h
+--- a/include/re_sip.h
++++ b/include/re_sip.h
+@@ -290,6 +290,12 @@ typedef void(sip_trace_h)(bool tx, enum sip_transp tp,
+ 			  const uint8_t *pkt, size_t len, void *arg);
+ typedef int (sip_uas_auth_h)(uint8_t *ha1, const struct pl *user,
+ 			     const char *realm, void *arg);
++#define LIBRE_HAVE_SIP_TLSH 1
++typedef int (sip_tls_h)(const struct sa *paddr, const char *host,
++			const char *group, void *arg);
++typedef int (sip_reqsend_h)(enum sip_transp tp, const struct sa *dst,
++			    const char *host, const char *group,
++			    const struct mbuf *mb, void *arg);
+ 
+ 
+ /* sip */
+@@ -306,6 +312,8 @@ int  sip_send_conn(struct sip *sip, void *sock, enum sip_transp tp,
+ 		   const struct sa *dst, char *host, struct mbuf *mb,
+ 		   sip_conn_h *connh, void *arg);
+ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh);
++void sip_set_tls_handler(struct sip *sip, sip_tls_h *tlsh, void *arg);
++void sip_set_send_handler(struct sip *sip, sip_reqsend_h *sendh, void *arg);
+ 
+ 
+ /* transport */
+@@ -434,6 +442,7 @@ bool sip_msg_hdr_has_value(const struct sip_msg *msg, enum sip_hdrid id,
+ bool sip_msg_xhdr_has_value(const struct sip_msg *msg, const char *name,
+ 			    const char *value);
+ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg);
++const char *sip_msg_tls_group(const struct sip_msg *msg);
+ void sip_msg_dump(const struct sip_msg *msg);
+ 
+ int sip_addr_decode(struct sip_addr *addr, const struct pl *pl);
+diff --git a/include/re_tls.h b/include/re_tls.h
+--- a/include/re_tls.h
++++ b/include/re_tls.h
+@@ -69,6 +69,7 @@ int tls_srtp_keyinfo(const struct tls_conn *tc, enum srtp_suite *suite,
+ 		     uint8_t *cli_key, size_t cli_key_size,
+ 		     uint8_t *srv_key, size_t srv_key_size);
+ const char *tls_cipher_name(const struct tls_conn *tc);
++const char *tls_group_name(const struct tls_conn *tc);
+ int tls_set_ciphers(struct tls *tls, const char *cipherv[], size_t count);
+ int tls_set_verify_server(struct tls_conn *tc, const char *host);
+ int tls_verify_client(struct tls_conn *tc);
+diff --git a/src/sip/sip.c b/src/sip/sip.c
+--- a/src/sip/sip.c
++++ b/src/sip/sip.c
+@@ -308,6 +308,49 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh)
+ }
+ 
+ 
++/**
++ * Set a handler asked about each TLS connection the stack opens, once its
++ * handshake is done and before anything is sent on it
++ *
++ * @param sip   SIP stack instance
++ * @param tlsh  Handler: the peer's address, the host name the certificate
++ *              was checked against, and the key exchange group. A non-zero
++ *              return closes the connection with that error.
++ * @param arg   Handler argument
++ */
++void sip_set_tls_handler(struct sip *sip, sip_tls_h *tlsh, void *arg)
++{
++	if (!sip)
++		return;
++
++	sip->tlsh   = tlsh;
++	sip->tlsarg = arg;
++}
++
++
++/**
++ * Set a handler asked about each message (request or response) just before
++ * it is sent, whatever the transport and whether or not its connection is
++ * new
++ *
++ * @param sip    SIP stack instance
++ * @param sendh  Handler: the transport, the peer, the host name a TLS
++ *               connection's certificate was checked against (or NULL), its
++ *               key exchange group (NULL if none or not TLS), and the
++ *               message. A non-zero return refuses it with that error;
++ *               nothing of it is sent.
++ * @param arg    Handler argument
++ */
++void sip_set_send_handler(struct sip *sip, sip_reqsend_h *sendh, void *arg)
++{
++	if (!sip)
++		return;
++
++	sip->sendh   = sendh;
++	sip->sendarg = arg;
++}
++
++
+ struct sip_conncfg *sip_conncfg_find(struct sip *sip,
+ 				     const struct sa *paddr)
+ {
+diff --git a/src/sip/sip.h b/src/sip/sip.h
+--- a/src/sip/sip.h
++++ b/src/sip/sip.h
+@@ -21,6 +21,10 @@ struct sip {
+ 	char *software;
+ 	sip_exit_h *exith;
+ 	sip_trace_h *traceh;
++	sip_tls_h *tlsh;
++	void *tlsarg;
++	sip_reqsend_h *sendh;
++	void *sendarg;
+ 	void *arg;
+ 	bool closing;
+ 	uint8_t tos;
+diff --git a/src/sip/transp.c b/src/sip/transp.c
+--- a/src/sip/transp.c
++++ b/src/sip/transp.c
+@@ -80,6 +80,7 @@ struct sip_conn {
+ 	struct tcp_conn *tc;
+ 	struct mbuf *mb;
+ 	struct sip *sip;
++	char *host;
+ 	uint32_t ka_interval;
+ 	bool established;
+ 
+@@ -100,6 +101,24 @@ struct sip_connqent {
+ static uint8_t crlfcrlf[4] = {0x0d, 0x0a, 0x0d, 0x0a};
+ 
+ 
++/* the send handler's say on a message about to go */
++static int send_check(const struct sip *sip, enum sip_transp tp,
++		      const struct sa *dst, const char *host,
++		      const struct tls_conn *sc, const struct mbuf *mb)
++{
++	const char *group = NULL;
++
++	if (!sip->sendh || !mbuf_get_left(mb))
++		return 0;
++#ifdef USE_TLS
++	group = sc ? tls_group_name(sc) : NULL;
++#else
++	(void)sc;
++#endif
++	return sip->sendh(tp, dst, host, group, mb, sip->sendarg);
++}
++
++
+ static void internal_transport_handler(int err, void *arg)
+ {
+ 	(void)err;
+@@ -137,6 +156,7 @@ static void conn_destructor(void *arg)
+ 	mem_deref(conn->tc);
+ 	mem_deref(conn->mb);
+ 	mem_deref(conn->websock_conn);
++	mem_deref(conn->host);
+ }
+ 
+ 
+@@ -640,6 +660,20 @@ static void tcp_estab_handler(void *arg)
+ 	tcp_conn_local_get(conn->tc, &conn->laddr);
+ #endif
+ 
++#ifdef USE_TLS
++	/* a TLS connection we opened: asked about before anything is sent */
++	if (conn->sc && conn->sip->tlsh) {
++		err = conn->sip->tlsh(&conn->paddr, conn->host,
++				      tls_group_name(conn->sc),
++				      conn->sip->tlsarg);
++		if (err) {
++			conn_close(conn, err);
++			mem_deref(conn);
++			return;
++		}
++	}
++#endif
++
+ 	conn->established = true;
+ 
+ 	le = list_head(&conn->ql);
+@@ -650,12 +684,17 @@ static void tcp_estab_handler(void *arg)
+ 		bool qentp_set = qent->qentp ? true : false;
+ 		le = le->next;
+ 
+-		trace_send(conn->sip,
+-			   conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
+-			   conn,
+-			   &conn->paddr, qent->mb);
++		err = send_check(conn->sip,
++				 conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
++				 &conn->paddr, conn->host, conn->sc, qent->mb);
++		if (!err) {
++			trace_send(conn->sip,
++				   conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
++				   conn,
++				   &conn->paddr, qent->mb);
+ 
+-		err = tcp_send(conn->tc, qent->mb);
++			err = tcp_send(conn->tc, qent->mb);
++		}
+ 		if (err)
+ 			qent->transph(err, qent->arg);
+ 
+@@ -784,6 +823,13 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+ 		if (!conn->established)
+ 			goto enqueue;
+ 
++		/* an existing connection, perhaps opened for another name,
++		 * or by the far end: asked about again */
++		err = send_check(sip, secure ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
++				 dst, conn->host, conn->sc, mb);
++		if (err)
++			return err;
++
+ 		trace_send(sip,
+ 			   secure ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
+ 			   conn,
+@@ -873,6 +919,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+ 		}
+ 
+ 		err |= tls_set_verify_server(conn->sc, host);
++		if (host)
++			err |= str_dup(&conn->host, host);
+ 		if (err)
+ 			goto out;
+ 	}
+@@ -930,15 +978,19 @@ static void websock_estab_handler(void *arg)
+ 		bool qentp_set = qent->qentp ? true : false;
+ 		le = le->next;
+ 
+-		trace_send(conn->sip,
+-			   conn->tp,
+-			   conn,
+-			   &conn->paddr, qent->mb);
++		err = send_check(conn->sip, conn->tp, &conn->paddr, NULL,
++				 NULL, qent->mb);
++		if (!err) {
++			trace_send(conn->sip,
++				   conn->tp,
++				   conn,
++				   &conn->paddr, qent->mb);
+ 
+-		err = websock_send(conn->websock_conn, WEBSOCK_BIN,
+-				   "%b",
+-				   mbuf_buf(qent->mb),
+-				   mbuf_get_left(qent->mb));
++			err = websock_send(conn->websock_conn, WEBSOCK_BIN,
++					   "%b",
++					   mbuf_buf(qent->mb),
++					   mbuf_get_left(qent->mb));
++		}
+ 		if (err)
+ 			qent->transph(err, qent->arg);
+ 
+@@ -1035,6 +1087,10 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
+ 		if (!conn->established)
+ 			goto enqueue;
+ 
++		err = send_check(sip, tp, dst, NULL, NULL, mb);
++		if (err)
++			return err;
++
+ 		trace_send(sip,
+ 			   secure ? SIP_TRANSP_WSS : SIP_TRANSP_WS,
+ 			   conn,
+@@ -1604,6 +1660,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+ 			sock = transp->sock;
+ 		}
+ 
++		err = send_check(sip, tp, &dsttmp, NULL, NULL, mb);
++		if (err)
++			return err;
++
+ 		trace_send(sip, tp, sock, &dsttmp, mb);
+ 
+ 		err = udp_send(sock, &dsttmp, mb);
+@@ -1623,6 +1683,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+ 					return err;
+ 			}
+ 
++			err = send_check(sip, tp, &dsttmp, conn->host,
++					 conn->sc, mb);
++			if (err)
++				return err;
++
+ 			trace_send(sip, tp, conn, &dsttmp, mb);
+ 
+ 			err = tcp_send(conn->tc, mb);
+@@ -1650,6 +1715,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+ 		conn = sock;
+ 		if (conn && conn->websock_conn) {
+ 
++			err = send_check(sip, tp, &dsttmp, NULL, NULL, mb);
++			if (err)
++				return err;
++
+ 			trace_send(sip, tp, conn, &dsttmp, mb);
+ 
+ 			err = websock_send(conn->websock_conn, WEBSOCK_BIN,
+@@ -2011,6 +2080,28 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
+ }
+ 
+ 
++/**
++ * Get the key exchange group of the TLS connection a SIP message came on
++ *
++ * @param msg SIP Message
++ *
++ * @return the group's name ("X25519MLKEM768", "x25519"), or NULL if the
++ *         message did not come over TLS
++ */
++const char *sip_msg_tls_group(const struct sip_msg *msg)
++{
++#ifdef USE_TLS
++	if (!msg || !msg->sock || msg->tp != SIP_TRANSP_TLS)
++		return NULL;
++
++	return tls_group_name(((struct sip_conn *)msg->sock)->sc);
++#else
++	(void)msg;
++	return NULL;
++#endif
++}
++
++
+ int  sip_keepalive_tcp(struct sip_keepalive *ka, struct sip_conn *conn,
+ 		       uint32_t interval)
+ {
+diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
+--- a/src/tls/openssl/tls.c
++++ b/src/tls/openssl/tls.c
+@@ -1178,6 +1178,29 @@ const char *tls_cipher_name(const struct tls_conn *tc)
+ }
+ 
+ 
++/**
++ * Get the key exchange group of a TLS connection
++ *
++ * @param tc TLS Connection
++ *
++ * @return the group's name ("X25519MLKEM768", "x25519"), or NULL if none
++ *         was negotiated (yet)
++ */
++const char *tls_group_name(const struct tls_conn *tc)
++{
++	int nid;
++
++	if (!tc || !tc->ssl)
++		return NULL;
++
++	nid = SSL_get_negotiated_group(tc->ssl);
++	if (nid <= 0)
++		return NULL;
++
++	return SSL_group_to_name(tc->ssl, nid);
++}
++
++
+ /**
+  * Set the ciphers to use for this TLS context
+  *
+diff --git a/src/tls/stub.c b/src/tls/stub.c
+--- a/src/tls/stub.c
++++ b/src/tls/stub.c
+@@ -184,6 +184,13 @@ const char *tls_cipher_name(const struct tls_conn *tc)
+ }
+ 
+ 
++const char *tls_group_name(const struct tls_conn *tc)
++{
++	(void)tc;
++	return NULL;
++}
++
++
+ int tls_set_ciphers(struct tls *tls, const char *cipherv[], size_t count)
+ {
+ 	(void)tls;

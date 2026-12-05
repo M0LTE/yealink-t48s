@@ -6,6 +6,7 @@ Issue [#25](https://github.com/M0LTE/yealink-t48s/issues/25). Design: [architect
 
 - baresip 4.13.0 and libre 4.13.0 (both BSD-3-Clause, current releases) build as one static ARMv6 musl soft-float binary of **4.2 MB**, with only the modules we need. It was 1.3 MB before SIP over TLS and SRTP (#78), which in libre mean OpenSSL; the system image grew by 1.1 MB ([Sizes](#sizes-and-memory)).
 - **SIP over TLS** with the server's certificate checked against the image's CA list and any root certificates the owner adds, **SRTP** per account (Off, Optional, Compulsory, DTLS-SRTP), and **Encrypted** on the call screen when the audio is SRTP ([SIP over TLS](#sip-over-tls), [SRTP](#srtp), [Certificates](#certificates)).
+- **Quantum-safe to the server**: TLS 1.3 with the post-quantum X25519MLKEM768, shown per account before a call and on the call screen, and **Quantum-safe only** per account, which refuses anything else ([Quantum-safe](#quantum-safe)).
 - Calls offer **Opus, G.722, G.711**, in that order. Opus runs wideband at the audio service's 16 kHz, with in-band FEC for lossy links. CPU on the phone is measured below ([Codecs](#codecs)).
 - Proved off the phone, through a throwaway Kamailio registrar on loopback: two instances **register with a password** (one over UDP, one over TCP; a wrong password is refused), one **dials**, the other **answers**, both **hear the other's tone**, in G.711 and in G.722. The **ARM binary does the same under qemu-arm**: registers, calls, sends and receives audio.
 - Calls are driven with JSON in netstrings: commands in, answers and events out. That is the protocol of baresip's ctrl_tcp module, served by our own module **t48ctrl** on a Unix socket only root can open, so apps cannot place calls. The shell speaks it ([phone.md](phone.md)).
@@ -18,6 +19,7 @@ Issue [#25](https://github.com/M0LTE/yealink-t48s/issues/25). Design: [architect
 | `account` | reads the accounts file that `t48-sip` writes |
 | `menu` | the call commands (`dial`, `accept`, `hangup`, `reginfo`, ...) that t48ctrl runs |
 | `t48keepalive` | ours: NAT keepalives while an account is registered ([NAT keepalives](#nat-keepalives)) |
+| `t48pq` | ours: logs each TLS connection's key exchange, and holds a Quantum-safe only account to it ([Quantum-safe](#quantum-safe)) |
 | `srtp`, `dtls_srtp` | media encryption, per account: SDES-SRTP and DTLS-SRTP ([SRTP](#srtp)). Loaded only when an account uses them |
 | `t48timer` | ours: session timers, RFC 4028 ([Interoperability](#interoperability)) |
 | `t48mwi` | ours: asks each account's server about waiting voicemail (RFC 3842) and passes the answer on as an event, for the message lamp. baresip's own `mwi` module is not built: it can spin for ever at start when an account registers before its start-up timer runs (seen against a server on the same machine), and it delays shutdown by half a second |
@@ -52,7 +54,7 @@ baresip's memory, measured running the ARM binary natively (32-bit, on a Cortex-
 
 So a phone with a TLS account uses about 3.5 MB more than before (1.1 MB image, 2.4 MB baresip), and about 3 MB with UDP alone. The program pages are page cache from the system image, which the kernel can drop and read again; the heap is what is really taken. That fits the T46S's 64 MB as well as the T48S's 128 MB. `t48-sip` leaves out the TLS transport and the SRTP modules when no account uses them, because `dtls_srtp` alone makes a key and a certificate as it loads (0.7 MB).
 
-Four patches ([`sip/patches`](../sip/patches)). libre reads an address flag (`IFA_FLAGS`) that arrived in Linux 3.14, and we build against our 3.6.11 kernel's headers, whose kernel never sends it. libre gives a REGISTER that could not be sent the same back-off as one that failed, and can send one at once on an existing registration; baresip uses that to register again without unregistering first ([below](#registration-back-off)). baresip gets four small hooks for `t48timer`: a call's setup message, its SIP session, a way to set its custom headers, and those headers on the 2xx that answers it.
+Six patches ([`sip/patches`](../sip/patches)). libre reads an address flag (`IFA_FLAGS`) that arrived in Linux 3.14, and we build against our 3.6.11 kernel's headers, whose kernel never sends it. libre gives a REGISTER that could not be sent the same back-off as one that failed, and can send one at once on an existing registration; baresip uses that to register again without unregistering first ([below](#registration-back-off)). baresip gets four small hooks for `t48timer`: a call's setup message, its SIP session, a way to set its custom headers, and those headers on the 2xx that answers it. libre tells what key exchange a TLS connection or a message's connection used, tells a handler about each TLS connection once its handshake is done, and asks another about each message just before it is sent; baresip keeps the key exchange of each account's registration and each call's set-up, and its `srtp` gains `srtp-pq`, which sends no audio until SRTP is up ([Quantum-safe](#quantum-safe)).
 
 ## Building
 
@@ -81,7 +83,8 @@ password=...
 domain=sip.example.com
 # optional: auth_user, display_name, transport (udp, tcp, tls), outbound_proxy, register_seconds,
 #           enabled (off), mwi (off), keepalive (off), dtmf (rfc2833, inband, info), codecs,
-#           session_timer (seconds, off), 100rel (on, required), srtp (optional, compulsory, dtls);
+#           session_timer (seconds, off), 100rel (on, required), srtp (optional, compulsory, dtls),
+#           quantum_safe_only (on);
 #           label, voicemail, ringtone and forward_* are for the shell
 ```
 
@@ -96,6 +99,7 @@ The rest are under Advanced on the account's page, on the phone and the web setu
 | Codecs | `codecs`: all four in the order offered, an off one with `-` in front: `g722,opus,-pcmu,pcma` | not set: Opus, G.722, PCMU, PCMA, all on | `;audio_codecs=` |
 | NAT keepalive | `keepalive`: `off` | on | `;keepalive=no` from us ([below](#nat-keepalives)) |
 | SRTP | `srtp`: `optional`, `compulsory`, `dtls` | off | `;mediaenc=srtp`, `srtp-mand` or `dtls_srtp` ([SRTP](#srtp)) |
+| Quantum-safe only | `quantum_safe_only`: `on` | off | `;extra=t48pq` and `;mediaenc=srtp-mand` ([Quantum-safe](#quantum-safe)) |
 
 A value `t48-sip` cannot use is logged and the default used; that includes a `register_seconds` other than 0 or 60 to 86400, which before #77 was passed to baresip as it was. A `codecs` that names only some leaves the others off; one with all off offers all.
 
@@ -209,6 +213,46 @@ Per account, under Advanced (phone and web setup), **off by default**: most prov
 
 ![An encrypted call](img/phone-in-call-encrypted.png) ![The same on the T46S](img/t46s-in-call-encrypted.png)
 
+## Quantum-safe
+
+OpenSSL 3.6 offers the post-quantum hybrid X25519MLKEM768 first in every TLS 1.3 handshake, so a TLS account already uses it with a server that has it. What the phone can vouch for is its own leg, to its server; past the server is the server's business.
+
+- **What counts.** A call is quantum-safe to the server when its SIP came over a TLS 1.3 connection whose key exchange is post-quantum (an ML-KEM hybrid such as X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024, or ML-KEM alone) and its audio is SDES-SRTP, whose keys travel in the SDP, inside that connection. DTLS-SRTP does not count: baresip's is DTLS 1.2 with a classic key exchange. End to end (DTLS 1.3 with ML-KEM, OpenSSL 4.1) is a later step.
+- **Before a call.** An account registered over such a connection, with SRTP Compulsory or Quantum-safe only, says so after its name on the idle screen (`1001: quantum-safe`), and its Status in Settings is `Registered, quantum-safe`. That is the registration's path to the server. With Quantum-safe only every call takes it or is refused; with SRTP Compulsory alone, a call to an address elsewhere may not, and the call screen says what each call is. With SRTP Optional a call can still be plain, so the account says nothing.
+- **During a call:** **Quantum-safe to server**, a lamp and words beside Encrypted, on both models. On the T46S, where the two do not fit, it stands alone: it means encrypted too.
+- **The log** names each TLS connection's key exchange, whatever the setting: `t48pq: TLS to sip.example.com (192.0.2.10:5061): X25519MLKEM768, quantum-safe`.
+
+**Quantum-safe only**, per account under Advanced (phone and web setup), off by default. On, the account takes no call that is not quantum-safe to the server:
+
+- **TLS, and SRTP that is not DTLS-SRTP.** Otherwise `t48-sip` does not start the account (`quantum-safe only needs transport tls; account not used`) and the screen says `not quantum-safe`. SRTP is made Compulsory, in a form (`srtp-pq`, a patch to baresip's `srtp`) that sends no audio until SRTP is up: Compulsory alone sends plain RTP while it has no usable key, as early media or after an answer with a bad key.
+- **Everything through the server over TLS.** With no outbound proxy, the server itself becomes the account's outbound proxy over TLS, so a dialled address on another host or `;transport=udp`, a far end's transfer or its 3xx still goes through the server's connection.
+- **Every message is asked about** just before it goes, on any transport, over a new connection or one already open, whoever opened it and for whatever name. The account is found by the Call-ID when the message belongs to a call (in a call we answered our From is whatever the caller put in To: an alias, a number, an address), else by its From. A request that would not go over TLS with a post-quantum key exchange is refused and nothing of it is sent; so is a response that carries our keys, such as the answer to an offer that came straight to the phone over UDP, and that call is hung up. BYE, ACK and CANCEL with no keys always go. So with a server that chooses a classic key exchange the account does not register, says `not quantum-safe`, and a call from it ends at once with **Not quantum-safe** on the screen. The log: `t48pq: sip:1001@sip.example.com: REGISTER to sip.example.com (192.0.2.10:5061) refused: x25519, not quantum-safe`. Other accounts on that connection are not held to it.
+- **Why not offer only post-quantum groups:** a classic server would fail the handshake with a bare alert, and the phone could not say why. The phone offers OpenSSL's usual list (X25519MLKEM768 the only post-quantum one in it, first); TLS 1.3 signs the server's choice into the handshake, so nobody on the path can push it to a classic group. A server with only SecP256r1MLKEM768 shares no group with the phone and gets no connection.
+- **A call in** is refused with 488 before it rings unless it came over a quantum-safe connection and its offer's audio has an SDES key the phone can use (`a=crypto` with a suite baresip's `srtp` knows, in any case, and a key of that suite's length); it is in Calls as missed.
+- **The far end's SDP** with no such key, as early media, an answer or a new offer in the call, ends the call before anything is sent on it, with Not quantum-safe on the screen. A call whose audio is still not SRTP a second after the answer is hung up too, a backstop.
+- **The server must Record-Route.** Requests inside a call follow the server's Record-Route, through its TLS connection. With none they go straight to the far end's Contact, on the call's own transport, and are refused unless that path is TLS with a post-quantum key exchange (or fail to connect). So such a call cannot be held or transferred, and a session timer's refresh fails and ends it when it runs out: the call screen says **No hold or transfer**, and the log says why. The BYE goes straight to the far end too, allowed: it carries no keys. Every provider seen Record-Routes, and a TLS account needs it anyway ([Interoperability](#interoperability)).
+- **Quantum-safe only off:** a call that showed Quantum-safe to server and then sends its keys over a path that is not (a re-INVITE over a new classic connection, say) loses the tag, and the log says so.
+
+The shell learns all this from t48ctrl's events ([Control interface](#control-interface)); `t48pq` ([source](../sip/modules/t48pq/t48pq.c)) does the refusing.
+
+**Tried on a T48S (2026-12-05)**, against the test server with TLS on 5061 and an ML-DSA-65 certificate from a private post-quantum CA, its root added on the phone ([sip-test-server.md](sip-test-server.md)):
+
+| Check | Result |
+|---|---|
+| Registration | X25519MLKEM768, the ML-DSA chain checked; the idle screen said `PQ test: quantum-safe` |
+| A call to the echo bot, and a call in from a softphone account | SRTP, Encrypted and Quantum-safe to server; audio both ways |
+| A real provider over TLS, Quantum-safe only off | x25519, so nothing said, as before |
+| Quantum-safe only, the server restricted to x25519 and P-256 | refused after the handshake, before anything was sent; `PQ test: not quantum-safe` in red; a call from it showed Not quantum-safe and sent nothing. Still so after baresip and the shell restarted (that build refused the connection; this one refuses each request on it) |
+| The builds after review (the last `20261205-pq4`, with `srtp-pq`), a call to the echo bot | Encrypted and Quantum-safe to server, audio both ways |
+
+![On the phone: the account, then refused](img/quantum-safe-on-phone-accounts.png) ![A call to the echo bot](img/quantum-safe-on-phone-call.png)
+
+![An account that is quantum-safe](img/phone-idle-quantum-safe.png) ![A quantum-safe call](img/phone-in-call-quantum-safe.png)
+
+![Quantum-safe only, refused](img/phone-call-not-quantum-safe.png) ![On the T46S](img/t46s-in-call-quantum-safe.png)
+
+![Quantum-safe only, on the account's Advanced page](img/settings-account-quantum-safe.png)
+
 ## Certificates
 
 Root certificates for servers whose certificate the image's list does not cover: a private PBX, a self-signed server. Added on the web setup page (Accounts, Advanced, Certificates), listed with their expiry on the phone under Settings, Accounts, Advanced, Certificates, and removable in both. Trusted for SIP over TLS beside the built-in list.
@@ -250,6 +294,8 @@ The catch: ctrl_tcp only listens on TCP, so any local program, including an app 
 - **`joincalls <call-id> <call-id>`** is ours: it connects the two people we are talking to with each other and takes us out (an attended transfer, REFER with Replaces). The first call is the one sent away, the second where it is sent.
 - **`redirect <call-id> <target>`** is ours: a call that is still ringing is answered with 302 Moved Temporarily and the target as its Contact, for call forwarding. A target with no `sip:` and no `@` is a number at the account's server.
 - `MWI_NOTIFY` events (from `t48mwi`) carry the server's message-summary text in `param`.
+- Live call events carry `secure` too, as it stands then, so the shell need not count on `CALL_MENC` coming first.
+- **Quantum-safe** ([above](#quantum-safe)): `REGISTER_OK` and call events, live and caught up, carry `tlsgroup`, the key exchange of the TLS connection the registration was answered on or the call was set up over (the INVITE in, the 2xx out), and `tlspq`, true when it is post-quantum; both are left out without TLS. `t48pq`'s refusals are `MODULE` events: `t48pq,refused,<why>` when a message of the account outside a call was refused (the connection's group, or its transport), `t48pq,call_refused,<why>` for a call, with `,<caller>` after it for one that never rang, and `t48pq,limited,<why>` for an established call that cannot be held or transferred. A caught-up `REGISTER_FAIL` carries its reason and is followed by the account's last `t48pq,refused`, so a restarted shell still says why.
 
 To try it by hand: `python3 sip/test/far.py /run/t48-sip/ctrl.sock cmd reginfo`.
 
@@ -351,6 +397,30 @@ Result on 2026-11-23, all passing (Opus rows 2026-11-25):
 | DTLS-SRTP both ends | SRTP after the DTLS handshake, fingerprint checked |
 | DTLS-SRTP to Off | refused |
 | alice as the ARM binary under qemu-arm, Compulsory both ends | SRTP, tones heard |
+
+`sip/test/pq-test.sh` (in the build container, about 4 minutes) is the same set-up for [Quantum-safe](#quantum-safe), with the test Kamailio on OpenSSL's default groups (X25519MLKEM768 first) or narrowed through an OpenSSL config file of its own. Checks are in [`pq_call.py`](../sip/test/pq_call.py). Result on 2026-12-05, all passing:
+
+| Check | Result |
+|---|---|
+| Post-quantum server: registration, Quantum-safe only off and on | both over X25519MLKEM768, `tlspq` true; the log names it; the quantum-safe account's outbound route is its server over TLS |
+| A call to and from a Quantum-safe only account (its SRTP Off, so made Compulsory) | SRTP, `tlspq` true on both sides, live and in a catch-up; tones heard |
+| The same with the ARM binary under qemu-arm | the same |
+| The far end transfers the quantum-safe account to an address over UDP | the new call went through the server over TLS: up, `tlspq` true (the test server Record-Routes; without, see above) |
+| A far end that answers `RTP/SAVP` with no key | ended at the answer (`no usable SRTP key`); the far end received no RTP |
+| Early media (183) with no key | the call given up (CANCEL); the far end received no RTP |
+| A call in through the server with a good key; with a key of the wrong length; straight to the phone over UDP | answered; refused before ringing; refused before ringing |
+| A call in to an alias; the far end then offers again straight to the phone over UDP | the call found by its Call-ID; the answer with our keys not sent; the call ended |
+| A server with no Record-Route | the call marked No hold or transfer; the hold re-INVITE went straight for the far end over TLS, which it takes no TLS on: it never arrived, and nothing went through the server or over UDP |
+| A call in whose first usable `a=crypto` line has a short key and the second a good one | refused before it rings, as `srtp` would settle on the first |
+| An offer over UDP in a call with a Call-ID of 300 characters | found all the same; refused as above |
+| Classic server, Quantum-safe only off | registered over x25519, `tlspq` false; an SRTP call as before |
+| Classic server, Quantum-safe only on | REGISTER refused before it was sent, none reached the server; a client arriving later told why; a call out closed with the refusal |
+| One baresip, a mode-off account under one name and a quantum-safe one under another, same server address, classic | one connection; the first registered over x25519, the second refused on that connection |
+| TLS 1.2 only; secp384r1 only (a retry) | mode off over x25519 or secp384r1, not quantum-safe; quantum-safe only refused |
+| SecP256r1MLKEM768 only | no group in common: no connection either way |
+| Quantum-safe only with UDP, TCP or DTLS-SRTP | the account is not used, and the log says why |
+
+`sip/test/tls-test.sh` passes unchanged with the same build. The shell's side runs on the simulator against a stand-in for baresip ([`03-quantum-safe.script`](../shell/tests/sip/03-quantum-safe.script), [`14-quantum-safe.script`](../shell/tests/small/14-quantum-safe.script) for the T46S): the account's line, Settings, the call's tags, the switch, a call refused, and a far-end transfer from a quantum-safe call to one that is neither, after which neither tag shows.
 
 `sip/test/phone-test.sh` has the shell's side ([`28-srtp.script`](../shell/tests/phone/28-srtp.script)): Optional over UDP to a far end that takes SRTP is SRTP but not shown as Encrypted (keys in clear), to one that does not makes a plain call, Compulsory to it fails, and DTLS-SRTP both ends shows Encrypted.
 

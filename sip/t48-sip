@@ -62,7 +62,7 @@ host_ok() {
 account() {
     f=$1
     user= password= domain= auth_user= display_name= transport=udp proxy= regint= enabled=on mwi=on keepalive=on rel100=off timer=off
-    dtmf=rfc2833 codecs= srtp=off
+    dtmf=rfc2833 codecs= srtp=off pqonly=off
     while IFS= read -r l || [ -n "$l" ]; do
         case "$l" in ''|'#'*) continue ;; esac
         key=${l%%=*}
@@ -84,6 +84,7 @@ account() {
             dtmf) dtmf=$val ;;
             codecs) codecs=$val ;;
             srtp) srtp=$val ;;
+            quantum_safe_only) pqonly=$val ;;
             label|voicemail|ringtone|forward_*) ;;    # the shell's business
             *) echo "t48-sip: $f: ignoring unknown setting '$key'" >&2 ;;
         esac
@@ -93,6 +94,21 @@ account() {
     [ -n "$user" ] || { echo "t48-sip: $f: user is missing" >&2; return 1; }
     [ -n "$domain" ] || { echo "t48-sip: $f: domain is missing" >&2; return 1; }
     case "$transport" in udp|tcp|tls) ;; *) echo "t48-sip: $f: transport must be udp, tcp or tls" >&2; return 1 ;; esac
+    # quantum-safe only (docs/sip.md#quantum-safe): TLS or nothing
+    # on or off, as the shell and the web setup page write it and read it
+    case "$pqonly" in
+        on) ;;
+        off|'') pqonly=off ;;
+        *) echo "t48-sip: $f: quantum_safe_only: on or off; using off" >&2; pqonly=off ;;
+    esac
+    if [ $pqonly = on ] && [ "$transport" != tls ]; then
+        echo "t48-sip: $f: quantum-safe only needs transport tls; account not used" >&2
+        return 1
+    fi
+    if [ $pqonly = on ] && [ "$srtp" = dtls ]; then
+        echo "t48-sip: $f: quantum-safe only needs SRTP other than DTLS-SRTP; account not used" >&2
+        return 1
+    fi
     # the registration expiry asked for: 60 s to a day, 600 s if not set; 0 does
     # not register at all (peer to peer)
     case "$regint" in
@@ -178,10 +194,21 @@ account() {
     # a=crypto keys so it is SRTP when the far end takes them and RTP when not
     # (baresip's srtp); compulsory, RTP/SAVP, no call without SRTP
     # (srtp-mand); dtls, DTLS-SRTP (UDP/TLS/RTP/SAVPF)
+    # quantum-safe only: SDES keys inside the TLS connection, Compulsory, and
+    # no audio until SRTP is up (srtp-pq, sip/patches/baresip-0003; DTLS-SRTP
+    # was turned away above: DTLS 1.2, a classic key exchange). Every request
+    # goes through the server over TLS, whatever a dialled address, a
+    # transfer or a 3xx names: t48pq checks that connection.
+    if [ $pqonly = on ]; then
+        line="$line;extra=t48pq"
+        srtp=pq
+        [ -n "$proxy" ] || line="$line;outbound=\"sip:$domain;transport=tls\""
+    fi
     case "$srtp" in
         off|no|false|0|'') ;;
         optional) line="$line;mediaenc=srtp" ;;
         compulsory) line="$line;mediaenc=srtp-mand" ;;
+        pq) line="$line;mediaenc=srtp-pq" ;;
         dtls) line="$line;mediaenc=dtls_srtp" ;;
         *) echo "t48-sip: $f: srtp: off, optional, compulsory or dtls; using off" >&2 ;;
     esac

@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-11-30. The owner's guide is [guide.md](guide.md).
+Last updated 2026-12-05. The owner's guide is [guide.md](guide.md).
 
 ## Now
 
@@ -35,6 +35,7 @@ Open work: the [issues](https://github.com/M0LTE/yealink-t48s/issues).
 
 A log, newest first. Each entry was true on its date; where a later one overtook it, the entry says so. From "How we got root" down is the first days, on Yealink's own firmware, kept as the record of how the phone was opened.
 
+- **Quantum-safe to the server** (2026-12-05): OpenSSL already offers the post-quantum X25519MLKEM768 first on TLS accounts; now the phone says so. An account registered over it, with SRTP Compulsory, says `quantum-safe` after its name on the idle screen and in Settings, and its calls show Quantum-safe to server beside Encrypted, on both models. Quantum-safe only, per account on the phone and the web setup page, refuses anything else: a server that picks a classic key exchange is refused before anything is sent, and the screen says Not quantum-safe. Only the phone's own leg is covered; end to end needs DTLS 1.3 and comes later. Tested with `sip/test/pq-test.sh` (the ARM build too), in the simulator, and on a T48S against the test server with an ML-DSA certificate ([sip.md](sip.md#quantum-safe)).
 - **The loudspeaker's limit, lifted per phone** (2026-12-03, issue #58): the limit of issue #57 was set for Yealink's 0.6 A adapter. On a 5 V supply of 1.5 A or more the owner can lift it 3, 6 or 9 dB, on the phone (Settings, Sound, Loudspeaker limit) and on the web setup page's Sound card, each with a warning about the supply; Standard stays the default ([audiod.md](audiod.md#the-loudspeakers-limit)). Tested in the simulator with the audio service; installed on a T48S.
 - **An app's own volume** (2026-12-03, API level 10): an app that sends VOLUME holds its own level, 0 to 15, while it is in front, and the volume keys go to it instead of changing the owner's Apps volume. Off the screen or closed, app sound is at the Apps volume again and the keys are the shell's ([app-protocol.md](app-protocol.md#the-apps-own-volume)). Tested in the simulator with the audio service; installed on a T48S with the Radio app, whose volume keys it is for.
 - **Modules for apps** (2026-12-01, API level 9): a package whose manifest has `"module_of"` extends that app and is run by it, never by the shell: support for another radio or mode in a radio app, say. The app manager on the phone and the web setup page list each module under its app; it installs only beside its app, goes when its app goes, and counts in Update all and the update count. The app is given its modules' folders in `T48_MODULES`, and is closed when one of them is installed, updated or removed. `t48-pack` checks `module_of` and copies it into the feed. Firmware before level 9 refuses a module. Tested in the simulator (`shell/tests/26-modules.script`), on the web setup page and with the packer; not yet run on the phone ([app-protocol.md](app-protocol.md#modules), [apps.md](apps.md#modules)).

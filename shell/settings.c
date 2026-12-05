@@ -1021,7 +1021,10 @@ static void build_sip(const char *arg)
     snprintf(add_menu("Advanced", P_SIPADV, "")->arg, sizeof rows[0].arg, "%d", n);
     snprintf(acc, sizeof acc, "reg.%d", n);
     const char *reg = phone_state(acc);
-    add_info("Status", !strcmp(phone_state("sip"), "up") ? (!strcmp(reg, "ok") ? "Registered" : !strcmp(reg, "fail") ? "Not registered" :
+    snprintf(acc, sizeof acc, "pq.%d", n);
+    const char *pq = phone_state(acc);   /* docs/sip.md#quantum-safe */
+    add_info("Status", !strcmp(pq, "bad") ? "Not quantum-safe" : !strcmp(phone_state("sip"), "up") ? (!strcmp(reg, "ok") ?
+             (!strcmp(pq, "yes") ? "Registered, quantum-safe" : "Registered") : !strcmp(reg, "fail") ? "Not registered" :
              !strcmp(reg, "trying") ? "Registering" : "Off") : "No service");
     if (cfg_str(f, "user", "")[0] || cfg_str(f, "domain", "")[0])
         snprintf(add_action("Remove account", A_ACCOUNT_REMOVE, "")->def, sizeof rows[0].def, "%s", f);
@@ -1050,6 +1053,8 @@ static void build_sipadv(const char *arg)
     r->choices = !strcmp(r->value, "required") ? "off|on|required" : "off|on";
     /* media encryption (issue #78, docs/sip.md#srtp) */
     add_stored(R_CHOICE, "SRTP", f, "srtp", "off", 0)->choices = "off|optional|compulsory|dtls";
+    /* only calls quantum-safe to the server: TLS, a post-quantum key exchange, SRTP Compulsory (docs/sip.md#quantum-safe) */
+    add_stored(R_TOGGLE, "Quantum-safe only", f, "quantum_safe_only", "off", 0);
 }
 
 /* the codecs an account offers, in order: each a switch, moved with Up and Down */

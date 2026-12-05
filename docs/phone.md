@@ -79,6 +79,7 @@ Other things worth knowing:
 - If the shell is restarted in the middle of a call, the call carries on (it lives in baresip and the audio service) and the new shell picks it up: same screen, same timer, same route and mute.
 - If baresip stops, the idle screen says "No phone service" and a call in progress ends as "Call lost".
 - A call whose audio is SRTP, with keys that never travelled in clear (TLS, or DTLS-SRTP), shows **Encrypted** beside the route and Muted (issue #78, [sip.md](sip.md#srtp)).
+- One whose SIP came over TLS with a post-quantum key exchange and whose keys travelled inside it also shows **Quantum-safe to server**; an account that will make such calls says `quantum-safe` after its name on the idle screen. Quantum-safe only refuses any other call, with **Not quantum-safe** on the screen ([sip.md](sip.md#quantum-safe)).
 
 Not done: a three-way conference; speed-dial line keys.
 

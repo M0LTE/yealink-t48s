@@ -839,6 +839,34 @@ class Paired(unittest.TestCase):
         self.assertIsNone(p.get("sip3", "srtp"))
         self.ok("/accounts/remove", {"n": "3", "sure": "yes"}, "/accounts")
 
+    def test_15_quantum_safe_only(self):
+        # Quantum-safe only, under the account's Advanced: off by default and not written (docs/sip.md#quantum-safe)
+        b, p = self.b, self.p
+        base = {"n": "3", "user": "4004", "domain": "pbx.example.org", "transport": "tls", "enabled": "on"}
+        adv = dict(base, adv="1", register_seconds="", dtmf="rfc2833", codec_order="opus,g722,pcmu,pcma",
+                   codec_opus="on", codec_g722="on", codec_pcmu="on", codec_pcma="on", keepalive="on")
+        self.ok("/accounts/save", adv, "/accounts")
+        self.assertIsNone(p.get("sip3", "quantum_safe_only"))
+        page = b.get("/accounts").body
+        self.assertIn("<input type='checkbox' name='quantum_safe_only' value='on'> Quantum-safe only</label>", page)
+        self.assertNotIn("<details class='sub' open>", page)
+        self.ok("/accounts/save", dict(adv, quantum_safe_only="on"), "/accounts")
+        self.assertEqual(p.get("sip3", "quantum_safe_only"), "on")
+        page = b.get("/accounts").body
+        self.assertIn("name='quantum_safe_only' value='on' checked> Quantum-safe only", page)
+        self.assertIn("<details class='sub' open><summary>Advanced</summary>", page)
+        # a form without the Advanced part leaves it alone; one with it and the box clear turns it off
+        self.ok("/accounts/save", base, "/accounts")
+        self.assertEqual(p.get("sip3", "quantum_safe_only"), "on")
+        self.ok("/accounts/save", adv, "/accounts")
+        self.assertIsNone(p.get("sip3", "quantum_safe_only"))
+        # the phone's own switch, written there, is what the page shows
+        p.set("sip3", "quantum_safe_only", "on")
+        self.assertIn("value='on' checked> Quantum-safe only", b.get("/accounts").body)
+        p.set("sip3", "quantum_safe_only", "off")
+        self.assertIn("value='on'> Quantum-safe only", b.get("/accounts").body)
+        self.ok("/accounts/remove", {"n": "3", "sure": "yes"}, "/accounts")
+
     def test_17_account_names(self):
         # an account with no Account name is called by its domain, as on the phone (shell/names.c)
         b, p = self.b, self.p
