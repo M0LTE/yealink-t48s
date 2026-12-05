@@ -31,6 +31,7 @@ of which must hold:
     no-secure       neither side reports the audio secure
     sink-quiet      udpsink.py saw no RTP or RTCP at all
     tones           each side hears the other's tone
+    sync            a catch-up (t48ctrl's sync) gives alice's call's level and code
     mitm            mallory answers alice and calls bob as alice
 Exit 0 when every check held."""
 import base64, hashlib, json, re, sys, time
@@ -138,6 +139,8 @@ def main():
             return {"rtp": -1}
 
     for s in (alice, bob) + ((mallory,) if mallory else ()):
+        if s is alice and "dial-fails" in flags:
+            continue            # alice's account may be the thing refused
         if "OK" not in s.cmd("reginfo")["data"]:
             print(f"  {s.name} not registered")
             return 1
@@ -149,7 +152,7 @@ def main():
             print("  mallory never rang")
             return 1
         minc = mallory.has("CALL_INCOMING")
-        mallory.cmd_as("dial", "bob", "sip:alice@127.0.0.1")
+        mallory.cmd_as("dial", "bob", "sip:alice@sip.test")
     rang = bob.wait(lambda: bob.has("CALL_INCOMING"), 6)
     if "dial-fails" in flags:
         check(not rang, "bob never rang")
@@ -255,6 +258,15 @@ def main():
               gb.get("verified") == "confirmed", "confirmed, both sides verified")
         check(alice.status().get("level") == "verified" and bob.status().get("level") == "verified",
               "status says verified")
+    if "sync" in flags:
+        alice.c.cmd("sync")
+        end, ev = time.time() + 3, None
+        while time.time() < end and not ev:
+            e = alice.c._recv_one(end - time.time())
+            if e and e.get("sync") and e.get("class") == "call":
+                ev = e
+        check(ev is not None and ev.get("e2e") == alice.status().get("level") and ev.get("sas") == ga.get("sas"),
+              f"catch-up: e2e={ev and ev.get('e2e')} sas={ev and ev.get('sas')}")
     if "confirm-refused" in flags:
         r = alice.cmd("e2e_confirm")
         check(not r["ok"] and "verified" not in ga, f"alice cannot confirm ({r['data']})")

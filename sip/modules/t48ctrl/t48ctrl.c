@@ -65,6 +65,7 @@
 #include <re.h>
 #include <baresip.h>
 #include "../t48pq/t48pq.h"
+#include "../t48e2e/t48e2e.h"
 
 #define DEFAULT_SOCKET "/run/t48-sip/ctrl.sock"
 
@@ -239,11 +240,33 @@ static int add_tls(struct odict *od, const char *group)
 
 /* on every live call event: its audio is SRTP now, and the key exchange it
  * was set up over, so the shell never depends on the order of events */
+/* end to end (docs/e2e.md): "e2e" (classic, e2e, verified), "sas" once both
+ * sides have the code, "sasfail" why there is none, "keychanged" */
+static int add_e2e(struct odict *od, const struct call *call)
+{
+	struct t48e2e_state st;
+	int err = 0;
+
+	if (!t48e2e_call_state(call, &st))
+		return 0;
+	err |= odict_entry_add(od, "e2e", ODICT_STRING, st.level);
+	if (st.sas)
+		err |= odict_entry_add(od, "sas", ODICT_STRING, st.sas);
+	if (st.sas_fail)
+		err |= odict_entry_add(od, "sasfail", ODICT_STRING,
+				       st.sas_fail);
+	if (st.key_changed)
+		err |= odict_entry_add(od, "keychanged", ODICT_BOOL, true);
+	return err;
+}
+
+
 static int add_call(struct odict *od, const struct call *call)
 {
 	int err = odict_entry_add(od, "secure", ODICT_BOOL,
 				  stream_is_secure(audio_strm(call_audio(call))));
 
+	err |= add_e2e(od, call);
 	return err | add_tls(od, call_tls_group(call));
 }
 
@@ -293,6 +316,7 @@ static bool sync_one(struct client *c, struct ua *ua, struct call *call,
 		err |= odict_entry_add(od, "secure", ODICT_BOOL,
 				       stream_is_secure(
 					       audio_strm(call_audio(call))));
+		err |= add_e2e(od, call);
 		err |= add_tls(od, call_tls_group(call));
 	}
 	else {

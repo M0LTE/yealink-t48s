@@ -4,8 +4,10 @@
 # End-to-end post-quantum calls (docs/e2e.md): DTLS-SRTP over DTLS 1.3 with
 # an ML-KEM key exchange between two baresips, the code both people read out,
 # remembered keys, and a server in the middle. All on loopback, through the
-# test Kamailio; alice and bob run through t48-sip as on the phone, each with
-# its own identity key, made at the first call.
+# test Kamailio over TLS (a CA and a certificate for sip.test made here, a DNS
+# server on loopback, as tls-test.sh), as Quantum-safe only needs TLS; alice
+# and bob run through t48-sip as on the phone, each with its own identity
+# key, made at the first call.
 #
 #   0. the code and the key store on their own (e2e-unit.c)
 #   1. alice and bob, srtp=dtls: DTLS 1.3, X25519MLKEM768, the same code,
@@ -25,6 +27,9 @@
 #      checkout's sip/), a plain DTLS-SRTP call; with STOCK41_BARESIP (the
 #      same on OpenSSL 4.1) DTLS 1.3, shown only the P-256 certificate.
 #      Skipped without them
+#   9. End to end holds the account to To server too: a server that chooses
+#      a classic key exchange, and the account is not registered and calls
+#      nobody
 #   8. failing closed: bob's RTP DTLS sent to a black hole (udpsink.py) so
 #      only RTCP's finishes: nothing flows; no rtcp-mux; and attackers, by
 #      t48e2e_test_attack: a different certificate on RTCP, a fingerprint
@@ -42,11 +47,11 @@ HOST_BARESIP=${HOST_BARESIP:-$T/sip-host/bin/baresip}
 ARM_BARESIP=${ARM_BARESIP:-$T/sip-arm/bin/baresip}
 W=${W:-/tmp/t48-sip-test}
 rm -rf $W/* && mkdir -p $W
-SECTIONS=${SECTIONS:-012345678}
+SECTIONS=${SECTIONS:-0123456789}
 on() { case "$SECTIONS" in *$1*) return 0 ;; esac; return 1; }
 FAILS=0
-PIDS= MITM= MALLORY_BIN= MALLORY_SIP= BOB_CONF= BOB_BIN= BOB_SIP= ALICE_BIN= SIP2= ALICE_CFG= BOB_CFG= ALICE_PORTS= SINK=
-cleanup() { kill $PIDS $KAM $SINK 2>/dev/null || true; }
+KAM_CONF= PIDS= MITM= MALLORY_BIN= MALLORY_SIP= BOB_CONF= BOB_BIN= BOB_SIP= ALICE_BIN= SIP2= ALICE_CFG= BOB_CFG= ALICE_PORTS= SINK=
+cleanup() { kill $PIDS $KAM $SINK $DNS 2>/dev/null || true; }
 trap cleanup EXIT
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
@@ -60,10 +65,26 @@ cc -std=gnu99 -Wall -Wextra -O1 -I"$P/include" -I"$SIP/modules/t48e2e" -o $W/e2e
 if $W/e2e-unit $W/unit; then pass "unit"; else fail "unit"; fi
 fi
 
-kam_start() { # [DEFINE...]
+# the server's TLS: a test CA and a certificate for sip.test, made now
+(cd $W && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+    -keyout ca.key -out ca.pem -subj "/O=t48 test only/CN=t48 test CA" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null &&
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr \
+        -subj "/CN=sip.test" 2>/dev/null &&
+    printf 'subjectAltName=DNS:sip.test\nextendedKeyUsage=serverAuth\n' > server.ext &&
+    openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
+        -extfile server.ext -out server.crt 2>/dev/null &&
+    mkdir -p certs && cp ca.pem certs/test-ca.pem)
+printf '[server:default]\nmethod = TLSv1.2+\nverify_certificate = no\nrequire_certificate = no\ncertificate = %s\nprivate_key = %s\n\n[client:default]\nverify_certificate = no\nrequire_certificate = no\n' \
+    $W/server.crt $W/server.key > $W/tls.cfg
+DNSPORT=5353
+python3 "$SIP/test/dns.py" $DNSPORT SRV:_sips._tcp.sip.test=0,0,5061,sip.test A:sip.test=127.0.0.1 &
+DNS=$!
+
+kam_start() { # [DEFINE...] (env KAM_CONF: an OpenSSL config for the server)
     defs=
     for d in "$@"; do defs="$defs -A $d"; done
-    kamailio -f "$SIP/test/kamailio.cfg" $defs -DD -E -Y $W -w $W >$W/kamailio.log 2>&1 &
+    OPENSSL_CONF=$KAM_CONF kamailio -f "$SIP/test/kamailio.cfg" -A WITH_TLS $defs -DD -E -Y $W -w $W >$W/kamailio.log 2>&1 &
     KAM=$!
     sleep 1
 }
@@ -93,9 +114,10 @@ instance() {
         -e "s|^audio_source.*|audio_source\t\t$5|" \
         -e "s|^audio_player.*|audio_player\t\t$6|" \
         "$S/config/config" > $d/config.in
-    printf 'net_interface\t\t127.0.0.1\nt48e2e_verify_seconds\t3\nt48e2e_sas_seconds\t3\n' >> $d/config.in
+    printf 'net_interface\t\t127.0.0.1\ndns_server\t\t127.0.0.1:%s\nt48e2e_verify_seconds\t3\nt48e2e_sas_seconds\t3\n' \
+        $DNSPORT >> $d/config.in
     [ -z "$CFG" ] || printf "$CFG\n" >> $d/config.in
-    printf 'user=%s\npassword=test-only-%s\ndomain=127.0.0.1\nregister_seconds=60\nmwi=off\n%s\n' \
+    printf 'user=%s\npassword=test-only-%s\ndomain=sip.test\ntransport=tls\nregister_seconds=60\nmwi=off\n%s\n' \
         "$1" "$1" "$4" | tr ' ' '\n' > $d/sip
     rm -f $d/sip2
     [ -z "$SIP2" ] || printf "$SIP2" > $d/sip2
@@ -103,7 +125,7 @@ instance() {
     printf '#!/bin/sh\n%sexec %s "$@"\n' "${7:+OPENSSL_CONF=$7 export OPENSSL_CONF; }" "$BIN" > $d/baresip
     chmod +x $d/baresip
     T48_SIP_SETTINGS=$d/sip T48_SIP_CONFIG=$d/config.in T48_SIP_RUN=$d/run BARESIP=$d/baresip \
-        T48_SIP_E2E=$W/$1-e2e T48_SIP_TEST=1 "$S/t48-sip" -c >$d/log 2>&1 &
+        T48_SIP_E2E=$W/$1-e2e T48_SIP_TEST=1 T48_SIP_CERTS=$W/certs "$S/t48-sip" -c >$d/log 2>&1 &
     PIDS="$PIDS $!"
 }
 stop() { kill $PIDS 2>/dev/null || true; wait $PIDS 2>/dev/null || true; PIDS=; }
@@ -136,7 +158,7 @@ call() {
     CFG=
     if [ -n "$MITM" ]; then
         # mallory: her own account, and alice's, not registered, to call bob as her
-        SIP2='user=alice\npassword=test-only-alice\ndomain=127.0.0.1\nregister_seconds=0\nmwi=off\nsrtp=dtls\n'
+        SIP2='user=alice\ndisplay_name=Mallory\npassword=test-only-alice\ndomain=sip.test\ntransport=tls\nregister_seconds=0\nmwi=off\nsrtp=dtls\n'
         instance mallory "${MALLORY_BIN:-$HOST_BARESIP}" 5095 "srtp=dtls" ausine,700 aufile,$W/mallory-heard.wav \
             "" "$MALLORY_SIP"
         SIP2=
@@ -154,7 +176,7 @@ call() {
 if on 1 || on 2; then
 kam_start
 echo "== 1. a first call: end to end, a code to read out, confirmed"
-call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm tones
+call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm sync tones
 echo "== 2. the next call: verified by the remembered keys"
 call again "srtp=dtls" "srtp=dtls" e2e remembered same-code tones
 kam_stop
@@ -164,7 +186,7 @@ if on 3; then
 echo "== 3. the server puts mallory in the middle"
 kam_start WITH_MITM
 MITM=1
-call mitm "srtp=dtls" "srtp=dtls" mitm e2e other-code changed
+call mitm "srtp=dtls" "srtp=dtls" mitm e2e other-code changed sync
 rm -rf $W/alice-e2e $W/bob-e2e $W/mallory-e2e
 call mitm-fresh "srtp=dtls" "srtp=dtls" mitm e2e new other-code
 MITM=
@@ -303,6 +325,16 @@ call bad-identity "quantum_safe_only=e2e" "srtp=dtls" dial-fails logged=unusable
 call bad-identity-plain "srtp=dtls" "srtp=dtls" dial-fails logged=unusable
 rm -f $W/alice-e2e/identity.pem
 kam_stop
+fi
+
+if on 9; then
+echo "== 9. end to end needs a quantum-safe server too"
+printf 'openssl_conf = conf\n[conf]\nssl_conf = ssl\n[ssl]\nsystem_default = groups\n[groups]\nGroups = x25519:secp256r1\n' > $W/kam-classic.cnf
+KAM_CONF=$W/kam-classic.cnf
+kam_start
+call classic-server "quantum_safe_only=e2e" "srtp=dtls" dial-fails "logged=not quantum-safe"
+kam_stop
+KAM_CONF=
 fi
 
 echo "failures: $FAILS"

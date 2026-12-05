@@ -80,6 +80,7 @@ Other things worth knowing:
 - If baresip stops, the idle screen says "No phone service" and a call in progress ends as "Call lost".
 - A call whose audio is SRTP, with keys that never travelled in clear (TLS, or DTLS-SRTP), shows **Encrypted** beside the route and Muted (issue #78, [sip.md](sip.md#srtp)).
 - One whose SIP came over TLS with a post-quantum key exchange and whose keys travelled inside it also shows **Quantum-safe to server**; an account that will make such calls says `quantum-safe` after its name on the idle screen. Quantum-safe only refuses any other call, with **Not quantum-safe** on the screen ([sip.md](sip.md#quantum-safe)).
+- One that is DTLS 1.3 with ML-KEM to the far end shows **End to end, not verified** in its place, then the **code** to read out with a **Confirm** button (the third soft key on the T46S) once both phones have it; confirmed, or with a key the phone remembers, **End to end, verified**. A changed key, a failed code, or a far end with no code say so under the time. An account held to end to end says `end to end only` or `verified only` after its name ([e2e.md](e2e.md#on-the-screen)).
 
 Not done: a three-way conference; speed-dial line keys.
 

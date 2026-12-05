@@ -62,8 +62,9 @@ key down
 key down
 key down
 expectstate settings.row Quantum-safe_only
-expectstate soft1 Turn_on
+expectstate soft1 Change
 key soft1
+expectstate settings.value on
 expectstate cfg.sip.quantum_safe_only on
 wait 200
 shot shots/t46s-settings-account-quantum-safe.png

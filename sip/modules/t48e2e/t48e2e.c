@@ -54,6 +54,7 @@
 #include <baresip.h>
 #include "keys.h"
 #include "sas.h"
+#include "t48e2e.h"
 
 #define SAS_LABEL "EXPERIMENTAL t48 e2e sas"
 #define ATTR_PQ "t48e2e-fingerprint"
@@ -121,8 +122,10 @@ struct e2e_media {
 	enum keystate key;
 	bool verified;
 	bool sas_on, sas_failed;
+	const char *sas_why;        /* why it failed */
 	struct sas sas;
 	unsigned sas_tries;
+	bool sas_shown;             /* "sas" told: both sides have the code */
 	unsigned sas_sends;
 	struct tmr tmr_sas;
 	struct tmr tmr_attack;
@@ -448,6 +451,7 @@ static void sas_fail(struct e2e_media *m, const char *why, bool suspicious)
 	int need = required(media_call(m));
 
 	m->sas_failed = true;
+	m->sas_why = why;
 	tmr_cancel(&m->tmr_sas);
 	if (suspicious) {
 		/* unacknowledged: we have the code; a remembered key stands */
@@ -502,14 +506,16 @@ static void dtls_recv(struct mbuf *mb, void *arg)
 		sas_fail(m, "mismatch", true);
 		return;
 	}
-	if (!was && sas_done(&m->sas)) {
+	if (!was && sas_done(&m->sas))
 		info("t48e2e: %s: code %s\n", m->peer, m->sas.code);
-		emit(m, "sas", m->sas.code);
-	}
 	if (reply)
 		sas_send(m);
-	if (sas_finished(&m->sas))
+	/* the code is shown, and can be confirmed, once both sides have it */
+	if (sas_finished(&m->sas) && !m->sas_shown) {
+		m->sas_shown = true;
 		tmr_cancel(&m->tmr_sas);
+		emit(m, "sas", m->sas.code);
+	}
 }
 
 
@@ -1162,6 +1168,23 @@ static struct menc menc_e2e = {
 	.sessh       = session_alloc,
 	.mediah      = media_alloc,
 };
+
+
+/* ---------- for t48ctrl ---------- */
+
+bool t48e2e_call_state(const struct call *call, struct t48e2e_state *st)
+{
+	const struct e2e_media *m = call_media(call);
+
+	memset(st, 0, sizeof(*st));
+	if (!m || !m->estab)
+		return false;
+	st->level = !m->pq ? "classic" : m->verified ? "verified" : "e2e";
+	st->sas = m->sas_shown && !m->sas_failed ? m->sas.code : NULL;
+	st->sas_fail = m->sas_failed ? m->sas_why : NULL;
+	st->key_changed = m->key == KEY_CHANGED;
+	return true;
+}
 
 
 /* ---------- commands ---------- */

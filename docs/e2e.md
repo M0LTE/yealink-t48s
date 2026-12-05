@@ -1,6 +1,6 @@
 # End-to-end calls
 
-Calls between two phones that no server in the middle can listen to, with keys a future quantum computer cannot recover, and a short code the two people read out to prove nobody is in the middle. Quantum-safe to the server ([sip.md](sip.md#quantum-safe), step 1) covers the phone's leg to its server; this covers the whole call. Files: [`sip/modules/t48e2e`](../sip/modules/t48e2e). Status: working between two baresips off the phone (below); not yet on the screen.
+Calls between two phones that no server in the middle can listen to, with keys a future quantum computer cannot recover, and a short code the two people read out to prove nobody is in the middle. Quantum-safe to the server ([sip.md](sip.md#quantum-safe), step 1) covers the phone's leg to its server; this covers the whole call. Files: [`sip/modules/t48e2e`](../sip/modules/t48e2e). Status: working between two baresips off the phone, and on the screens of both models (below).
 
 ## Summary
 
@@ -62,7 +62,28 @@ After the DTLS handshake, the two phones run a short exchange inside the DTLS co
 
 **Confirm** is taken only once both sides have the code and know the other has it, and never after a failure. A man in the middle can stop the exchange on one leg so that one phone shows a code and the other does not; so a missing code is not neutral. The rule for the screens: **if either phone has no code, do not confirm**, and the screen says so.
 
-**On the screen** (phase B): the unverified level is **End to end, not verified**, and the verified one **End to end, verified**. Neither says the server cannot listen: before the code is read, a server in the middle cannot be ruled out.
+## On the screen
+
+- **During a call**, beside Encrypted: **End to end, not verified** (amber) once the call's DTLS is post-quantum, and **End to end, verified** (green) once the code is confirmed or the far end's key is the one remembered. Neither says the server cannot listen: before the code is read, a server in the middle cannot be ruled out. They take the place of Quantum-safe to server, which says less.
+- **The code** shows under the time once both phones have it (`Code on6x`), with a **Confirm** button beside it on the T48S and **Confirm** on the third soft key of the T46S, in place of Transfer. Confirm asks baresip (`e2e_confirm`), and the level turns to verified when it says so. There is no Confirm after a failure, or while one phone may not have the code.
+- **Warnings**, in red over the code: `Key changed (restore, reset or new phone?): compare the code` (on the T46S `Key changed: code k7qe`), and `Code check failed: someone may be in the middle`. A far end with no codes: `No code from the far end`, in grey; the rule for the people is then not to confirm on the other phone either.
+- **Before a call**, an account held to end to end says so after its name on the idle screen and in Settings: `end to end only`, `verified only` (`quantum-safe` for To server, as before).
+- **A call ended** by these rules says why: **Not end to end**, **Not verified**, **Code check failed**.
+- A restarted shell picks the state back up from t48ctrl's catch-up.
+
+![The code, with Confirm](img/phone-in-call-e2e-code.png) ![Verified](img/phone-in-call-e2e-verified.png)
+
+![A changed key](img/phone-in-call-e2e-key-changed.png) ![The code failed](img/phone-in-call-e2e-code-failed.png)
+
+![No code from the far end](img/phone-in-call-e2e-no-code.png) ![Ended, not verified in time](img/phone-call-not-verified.png)
+
+![An account held to end to end](img/phone-idle-e2e.png)
+
+![On the T46S: the code, Confirm on the third key](img/t46s-in-call-e2e-code.png) ![Verified](img/t46s-in-call-e2e-verified.png)
+
+![A changed key](img/t46s-in-call-e2e-key-changed.png) ![The code failed](img/t46s-in-call-e2e-code-failed.png) ![Verified only](img/t46s-idle-e2e.png)
+
+![Quantum-safe only's levels](img/settings-account-e2e.png)
 
 ## Remembered keys
 
@@ -74,18 +95,18 @@ After the DTLS handshake, the two phones run a short exchange inside the DTLS co
 
 ## Quantum-safe only
 
-Per account, `quantum_safe_only` in its settings file (the screens come later):
+Per account under Advanced, on the phone and the web setup page (`quantum_safe_only` in its settings file): **Off**, **To server** (`on`, [sip.md](sip.md#quantum-safe)), **End to end**, **Verified**. Each level holds the account to the ones before it as well: End to end and Verified need TLS with a post-quantum key exchange to the server, as To server does (t48pq checks every request), and make the audio DTLS-SRTP rather than SDES.
 
 | Value | Takes | Refuses |
 |---|---|---|
-| `e2e` | DTLS 1.3 with an ML-KEM group | DTLS 1.2 or a classic group, before any audio flows: `refused,DTLSv1.2` |
+| `e2e` | DTLS 1.3 with an ML-KEM group, over a quantum-safe connection to the server | DTLS 1.2 or a classic group, before any audio flows: `refused,DTLSv1.2`; and what To server refuses |
 | `verified` | the same, verified by a remembered key, or confirmed within 60 s | as `e2e`; and a call not verified 60 s after it was answered is ended, whatever its DTLS has done: `refused,not verified` |
 
-Either makes SRTP DTLS-SRTP, and ends a call whose code fails (above). The 60 s run from the answer, or from early media (183) if that comes first. A first call cannot be verified before it starts, so `verified` gives the two people a minute to read the code; a known contact is verified before the first word. Once step 1 is merged, these levels will include its TLS-to-server check too, so each level covers the one below.
+Either makes SRTP DTLS-SRTP, and ends a call whose code fails (above). The 60 s run from the answer, or from early media (183) if that comes first. A first call cannot be verified before it starts, so `verified` gives the two people a minute to read the code; a known contact is verified before the first word.
 
 ## Events and commands
 
-`t48e2e` tells the shell what happens as MODULE events (`"param":"t48e2e,<what>,<detail>"`, with the call): `e2e,<group>`, `classic,<protocol>`, `key_changed`, `verified,remembered`, `sas,<code>`, `verified,confirmed`, `sas_failed,<why>`, `refused,<why>`. Commands take the call id, which may be left out only while there is one call: `e2e_confirm`, and `e2e_status`, which prints `level=e2e proto=DTLSv1.3 group=X25519MLKEM768 key=new sas=on6x contact=sip:bob@example.com peer=<fingerprint>` (`key` is new, same, changed, or classic for a P-256 certificate).
+`t48e2e` tells the shell what happens as MODULE events (`"param":"t48e2e,<what>,<detail>"`, with the call): `e2e,<group>`, `classic,<protocol>`, `key_changed`, `verified,remembered`, `sas,<code>` (once both phones have the code), `verified,confirmed`, `sas_failed,<why>`, `refused,<why>`. t48ctrl adds the state to every call event and its catch-up: `e2e`, `sas`, `sasfail`, `keychanged` ([sip.md](sip.md#control-interface)). Commands take the call id, which may be left out only while there is one call: `e2e_confirm`, and `e2e_status`, which prints `level=e2e proto=DTLSv1.3 group=X25519MLKEM768 key=new sas=on6x contact=sip:bob@example.com peer=<fingerprint>` (`key` is new, same, changed, or classic for a P-256 certificate).
 
 ## Threat model
 
@@ -155,6 +176,20 @@ This is ZRTP's design (RFC 6189) moved onto DTLS: its hash commitment, which sto
 
 `sip/test/tls-test.sh` and `sip/test/call-test.sh` pass with this build (host, and ARM under qemu-arm); the DTLS-SRTP calls now use `t48e2e`. So does the shell's DTLS-SRTP scenario in `sip/test/phone-test.sh` (`28-srtp`).
 
+**Tried on a T48S (2026-12-05)**: this build in `/data/local` on a T48S, its account on the test server over TLS ([sip-test-server.md](sip-test-server.md)) set to End to end, and the far end a baresip with `t48e2e` on a PC, on the test server as `tom`, also over TLS.
+
+| Check | Result |
+|---|---|
+| The phone's identity key | made at the first start, ML-DSA-65, in under half a second |
+| A call in from the PC, answered on the phone | DTLS 1.3, X25519MLKEM768, ML-DSA-65 certificates both ways; the same code on both (`nf8n`); End to end, not verified, the code and Confirm on the screen; audio both ways |
+| Confirm on the phone's screen, and on the PC | End to end, verified; each remembered the other's ML-DSA key |
+| A second call | verified at once by the remembered key, on both |
+| The handshake, the phone as DTLS client | 65 to 71 ms from the PC's view, which is the phone's share (ML-KEM, ML-DSA verify and sign); the first ClientHello was lost as described below, so the audio started about a second after the answer |
+
+![On the T48S: the code and Confirm](img/e2e-on-phone-code.png) ![The next call, verified by the remembered key](img/e2e-on-phone-verified.png)
+
+The phone was put back as it was afterwards.
+
 ## Cost
 
 | | Before (OpenSSL 3.6, `dtls_srtp`) | Now (OpenSSL 4.1, `t48e2e`) |
@@ -171,11 +206,9 @@ So OpenSSL 4.1 adds about 200 to 270 KB to the binary and 94 KB to the image, bo
 | Before | 4.0 MB | 588 KB | 4.6 MB | 952 KB |
 | Now (DTLS 1.3, X25519MLKEM768, ML-DSA-65) | 4.1 MB | 632 KB | 5.0 MB | 1068 KB |
 
-About 120 KB more heap in a call. The handshake took 16 ms on the Cortex-A72 for the DTLS server; on the phone's ARM11 it will be far slower, and is measured there next (qemu-arm is no guide). A call's audio waits for the handshake. The first ClientHello is often lost because the answering phone sends it before the calling phone has the answer, so the handshake usually takes about one second longer, as with baresip's own DTLS-SRTP. With rtcp-mux, now offered, there is one handshake a call; without it, two.
+About 120 KB more heap in a call. The handshake took 16 ms on a Cortex-A72 and about 70 ms on the T48S's ARM11 (above); qemu-arm is no guide. A call's audio waits for the handshake. The first ClientHello is often lost because the answering phone sends it before the calling phone has the answer, so the handshake usually takes about one second longer, as with baresip's own DTLS-SRTP. With rtcp-mux, now offered, there is one handshake a call; without it, two.
 
 ## What's next
 
-1. On the screen, once step 1 is merged: the level before and during a call, the code with a Confirm key (and "if either phone has no code, do not confirm"), the key-changed warning, worded so it is no surprise after a restore from backup or a factory reset, Quantum-safe only with its levels, on the phone and the web setup page.
-2. The handshake time on a T48S, and a call from the phone to a baresip on a PC through the test server.
-3. Perhaps: start the calling phone's DTLS listener with the offer, to save the lost first second.
-4. Perhaps: a call with Firefox, which does DTLS 1.3 with ML-KEM but not the code, so it would show as end to end, unverified. It needs SIP over WebSocket on the test server.
+1. Perhaps: start the calling phone's DTLS listener with the offer, to save the lost first second.
+2. Perhaps: a call with Firefox, which does DTLS 1.3 with ML-KEM but not the code, so it would show as end to end, not verified. It needs SIP over WebSocket on the test server.

@@ -352,6 +352,9 @@ static const char *const rel100s[][2] = {{"off", "Off"}, {"on", "On"}, {"require
 /* media encryption (issue #78, docs/sip.md#srtp) */
 static const char *const srtps[][2] = {{"off", "Off"}, {"optional", "Optional"}, {"compulsory", "Compulsory"}, {"dtls", "DTLS-SRTP"}};
 #define NSRTP ((int)(sizeof srtps / sizeof srtps[0]))
+/* Quantum-safe only, each level with the one before (docs/sip.md#quantum-safe, docs/e2e.md) */
+static const char *const qsafes[][2] = {{"off", "Off"}, {"on", "To server"}, {"e2e", "End to end"}, {"verified", "Verified"}};
+#define NQSAFE ((int)(sizeof qsafes / sizeof qsafes[0]))
 
 static void account_advanced(const char *f)
 {
@@ -362,7 +365,8 @@ static void account_advanced(const char *f)
     sip_codecs(val(f, "codecs", ""), order, on);
     sip_codecs_str(order, on, usual, sizeof usual);
     const char *st = val(f, "session_timer", "off"), *rel = val(f, "100rel", "off"), *sr = val(f, "srtp", "off");
-    int pq = !strcmp(val(f, "quantum_safe_only", "off"), "on");
+    const char *qs = val(f, "quantum_safe_only", "off");
+    int pq = strcmp(qs, "off") != 0;
     int changed = val(f, "register_seconds", "")[0] || strcmp(d, "rfc2833") || strcmp(usual, "opus,g722,pcmu,pcma") ||
                   !keepalive_on(f) || strcmp(st, "off") || strcmp(rel, "off") || strcmp(sr, "off") || pq;
     int known = 0;
@@ -407,10 +411,23 @@ static void account_advanced(const char *f)
         H("<option value='%s'%r>%s</option>", srtps[i][0], !strcmp(sr, srtps[i][0]) ? " selected" : "", srtps[i][1]);
     }
     if (!known) H("<option value='%s' selected>%s</option>", sr, sr);   /* set by hand in the file: kept */
-    H("</select></label></div>");
-    /* docs/sip.md#quantum-safe */
-    H("<label class='check'><input type='checkbox' name='quantum_safe_only' value='on'%r> Quantum-safe only</label>"
-      "<small class='dim'>Only calls over TLS with a post-quantum key exchange and SRTP.</small></details>", pq ? " checked" : "");
+    H("</select></label><label class='field'><span>Quantum-safe only</span><select name='quantum_safe_only'>");
+    known = 0;
+    for (int i = 0; i < NQSAFE; i++) {
+        known |= !strcmp(qs, qsafes[i][0]);
+        H("<option value='%s'%r>%s</option>", qsafes[i][0], !strcmp(qs, qsafes[i][0]) ? " selected" : "", qsafes[i][1]);
+    }
+    if (!known) H("<option value='%s' selected>%s</option>", qs, qs);
+    H("</select></label></div><small class='dim'>Quantum-safe only: no other calls. To server: TLS and SRTP, post-quantum. "
+      "End to end: to the far end too. Verified: and its code checked.</small></details>");
+}
+
+/* Quantum-safe only as saved: one of the levels, off not written, anything else left as it was */
+static const char *qsave(const char *v, const char *was)
+{
+    for (int i = 1; i < NQSAFE; i++)
+        if (!strcmp(v, qsafes[i][0])) return qsafes[i][0];
+    return !strcmp(v, "off") || !v[0] ? NULL : !strcmp(was, "off") ? NULL : was;
 }
 
 /* The Advanced part of a saved form, checked; 0 and the reason if it will not do */
@@ -770,7 +787,7 @@ static void post_account_save(struct req *r)
     if (ok && sr) ok = set(f, "srtp", sr) == 0;
     if (ok && adv) ok = set(f, "register_seconds", regint) == 0 && set(f, "dtmf", dtmf) == 0 && set(f, "codecs", codecs) == 0 &&
                         set(f, "keepalive", !strcmp(form(r, "keepalive"), "on") ? NULL : "off") == 0 &&
-                        set(f, "quantum_safe_only", !strcmp(form(r, "quantum_safe_only"), "on") ? "on" : NULL) == 0;
+                        set(f, "quantum_safe_only", qsave(form(r, "quantum_safe_only"), val(f, "quantum_safe_only", "off"))) == 0;
     if (ok) ok = cfg_set(f, "transport", tr) == 0 && cfg_set(f, "enabled", !strcmp(form(r, "enabled"), "on") ? "on" : "off") == 0;
     if (ok && pw[0]) ok = cfg_set(f, "password", pw) == 0;
     memset(pw, 0, sizeof pw);
