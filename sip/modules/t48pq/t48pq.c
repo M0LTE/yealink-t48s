@@ -1,37 +1,43 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * t48pq: quantum-safe calls (docs/sip.md#quantum-safe). Covers the phone's
- * own leg, to its server: a call counts when its SIP came over a TLS 1.3
+ * own leg, to its server: a call counts when its SIP goes over a TLS 1.3
  * connection whose key exchange is post-quantum (an ML-KEM hybrid, t48pq.h)
  * and its audio is SDES-SRTP, whose keys travel inside that connection.
  *
- * Every TLS connection the SIP stack opens is logged with its key exchange
- * once the handshake is done, before anything is sent on it (the handler in
- * sip/patches/re-0003). An account that is quantum-safe only (t48-sip
- * writes ;extra=t48pq for quantum_safe_only=on, and makes its SRTP
- * Compulsory) is held to that:
+ * Every TLS connection's key exchange is logged once its handshake is done
+ * (sip/patches/re-0003). An account that is quantum-safe only (t48-sip
+ * writes ;extra=t48pq for quantum_safe_only=on, makes its SRTP Compulsory,
+ * and routes everything through its server over TLS) is held to that:
  *
- *  - A connection to its server (Server host or outbound proxy, the name
- *    the certificate is checked against) whose key exchange is classic is
- *    closed before any SIP goes over it. The account does not register and
- *    no call goes out. The phone offers its usual groups, the post-quantum
- *    one first, rather than only post-quantum ones: then a classic server
- *    still completes the handshake and the refusal can say why. TLS 1.3
- *    signs the server's choice into the handshake, so nobody on the path
- *    can push it down to a classic group.
- *  - An incoming call that did not come over a quantum-safe connection, or
- *    on an account whose audio is not SDES-SRTP, is refused with 488 before
- *    it rings. (t48-sip does not start such an account with DTLS-SRTP: it
- *    is DTLS 1.2 with a classic key exchange. End-to-end, DTLS 1.3 with
- *    ML-KEM, is a later step.)
- *  - An established call that is not quantum-safe after all is hung up
- *    (a backstop: the checks above should leave none).
+ *  - Every request it sends is asked about just before it goes, on any
+ *    transport, over a new connection or one already open (whoever opened
+ *    it, for whatever name): the account is found by the request's From.
+ *    One that would not go over TLS with a post-quantum key exchange is
+ *    refused and nothing of it is sent. So the account does not register
+ *    with a classic server, and no INVITE, re-INVITE or REFER'd call sends
+ *    its keys over a classic connection. The phone offers its usual groups,
+ *    the post-quantum one first: a classic server still completes the
+ *    handshake and the refusal can say why. TLS 1.3 signs the server's
+ *    choice into the handshake, so nobody on the path can push it down.
+ *  - A call out whose INVITE would not go to its server over TLS (no TLS
+ *    outbound route) is refused before the INVITE is made.
+ *  - A call in is refused with 488 before it rings unless it came over a
+ *    quantum-safe connection, the account's audio is SDES-SRTP, and the
+ *    offer's audio carries an SDES key the phone can use (a=crypto).
+ *  - An established call whose audio is not SRTP a second after it was
+ *    answered, or that was not set up over a quantum-safe connection, is
+ *    hung up (a backstop: the checks above should leave none).
+ *
+ * DTLS-SRTP is DTLS 1.2 with a classic key exchange: t48-sip does not start
+ * a quantum-safe only account with it. End to end is a later step.
  *
  * Each refusal is logged and given to the shell as a MODULE event:
- *   t48pq,refused,<group>       the account's server chose a classic group
- *   t48pq,call_refused,<why>    a call refused: its group, or the audio;
- *                               for a call in that never rang, then a
- *                               comma and the caller's address
+ *   t48pq,refused,<why>         a request of the account refused: the
+ *                               connection's group, or its transport
+ *   t48pq,call_refused,<why>    a call refused (a call event, with its id);
+ *                               for a call in that never rang, an account
+ *                               event, then a comma and the caller
  */
 #include <errno.h>
 #include <string.h>
@@ -43,17 +49,23 @@
 #define EKEYREJECTED EPROTO
 #endif
 
-/* calls to hang up once the event that found them is over */
-static struct {
+enum { RECHECK_MS = 1000 };
+
+/* a call to hang up, or to look at again, once the event that found it is
+ * over: hanging up inside an event would free the call under its emitter */
+struct later {
+	struct le le;
 	struct tmr tmr;
-	char id[8][160];
-	unsigned n;
-} later;
+	char id[160];
+	char why[40];          /* "": look at its audio again */
+};
+
+static struct list laters;
 
 
 static bool pq_only(const struct ua *ua)
 {
-	const char *x = account_extra(ua_account(ua));
+	const char *x = ua ? account_extra(ua_account(ua)) : NULL;
 
 	return x && strstr(x, "t48pq") != NULL;
 }
@@ -76,77 +88,70 @@ static const char *media_why(const struct ua *ua)
 }
 
 
-/* host names the account's TLS connections are checked against */
-static bool serves(const struct ua *ua, const char *host)
+/* the account a request we send is from: its From */
+static struct ua *ua_of_request(const struct mbuf *mb)
 {
-	const struct account *acc = ua_account(ua);
-	const struct uri *luri = account_luri(acc);
-	unsigned i;
-
-	if (luri && !pl_strcasecmp(&luri->host, host))
-		return true;
-	for (i = 0; i < 2; i++) {
-		const char *ob = account_outbound(acc, i);
-		struct uri u;
-		struct pl pl;
-
-		if (!ob)
-			continue;
-		pl_set_str(&pl, ob);
-		if (!uri_decode(&u, &pl) && !pl_strcasecmp(&u.host, host))
-			return true;
-	}
-	return false;
-}
-
-
-static int tls_handler(const struct sa *paddr, const char *host,
-		       const char *group, void *arg)
-{
-	bool safe = t48pq_group_safe(group), refused = false;
+	struct pl val;
+	struct sip_addr addr;
 	struct le *le;
-	(void)arg;
 
-	if (!host) {
-		/* one the far end opened */
-		info("t48pq: TLS from %J: %s, %squantum-safe\n", paddr,
-		     group ? group : "no key exchange", safe ? "" : "not ");
-		return 0;
-	}
-	info("t48pq: TLS to %s (%J): %s, %squantum-safe\n", host, paddr,
-	     group ? group : "no key exchange", safe ? "" : "not ");
-	if (safe)
-		return 0;
-
+	if (re_regex((const char *)mbuf_buf(mb), mbuf_get_left(mb),
+		     "\r\nFrom:[ \t]*[^\r\n]+", NULL, &val) ||
+	    sip_addr_decode(&addr, &val))
+		return NULL;
 	for (le = list_head(uag_list()); le; le = le->next) {
-		struct ua *ua = le->data;
+		const struct uri *u = account_luri(ua_account(le->data));
 
-		if (!pq_only(ua) || !serves(ua, host))
-			continue;
-		warning("t48pq: %s: %s chose %s, not quantum-safe;"
-			" connection refused\n", account_aor(ua_account(ua)),
-			host, group ? group : "no key exchange");
-		module_event("t48pq", "refused", ua, NULL, "%s",
-			     group ? group : "none");
-		refused = true;
+		if (u && !pl_cmp(&u->user, &addr.uri.user) &&
+		    !pl_casecmp(&u->host, &addr.uri.host))
+			return le->data;
 	}
-	return refused ? EKEYREJECTED : 0;
+	return NULL;
 }
 
 
-static void hangup_later(void *arg)
+static void later_destructor(void *arg)
 {
-	unsigned i;
-	(void)arg;
+	struct later *l = arg;
 
-	for (i = 0; i < later.n; i++) {
-		struct call *call = uag_call_find(later.id[i]);
+	tmr_cancel(&l->tmr);
+	list_unlink(&l->le);
+}
 
-		if (call)
-			ua_hangupf(call_get_ua(call), call, 488,
-				   "Not Acceptable Here", NULL);
+
+static void refuse_call(struct call *call, const char *why);
+
+
+static void later_handler(void *arg)
+{
+	struct later *l = arg;
+	struct call *call = uag_call_find(l->id);
+
+	if (call && !l->why[0]) {
+		/* the audio, a second after the answer */
+		if (!stream_is_secure(audio_strm(call_audio(call))))
+			refuse_call(call, "no SRTP");
 	}
-	later.n = 0;
+	else if (call)
+		ua_hangupf(call_get_ua(call), call, 488, "Not Acceptable Here",
+			   NULL);
+	mem_deref(l);
+}
+
+
+static void later_add(struct call *call, const char *why, uint32_t ms)
+{
+	struct later *l = mem_zalloc(sizeof(*l), later_destructor);
+
+	if (!l) {
+		warning("t48pq: out of memory: call %s not looked at\n",
+			call_id(call));
+		return;
+	}
+	str_ncpy(l->id, call_id(call), sizeof(l->id));
+	str_ncpy(l->why, why ? why : "", sizeof(l->why));
+	list_append(&laters, &l->le, l);
+	tmr_start(&l->tmr, ms, later_handler, l);
 }
 
 
@@ -157,10 +162,102 @@ static void refuse_call(struct call *call, const char *why)
 		why);
 	module_event("t48pq", "call_refused", call_get_ua(call), call, "%s",
 		     why);
-	if (later.n < RE_ARRAY_SIZE(later.id))
-		str_ncpy(later.id[later.n++], call_id(call),
-			 sizeof(later.id[0]));
-	tmr_start(&later.tmr, 0, hangup_later, NULL);
+	later_add(call, why, 0);
+}
+
+
+/* the key exchange of each TLS connection, for the log */
+static int tls_handler(const struct sa *paddr, const char *host,
+		       const char *group, void *arg)
+{
+	bool safe = t48pq_group_safe(group);
+	(void)arg;
+
+	if (host)
+		info("t48pq: TLS to %s (%J): %s, %squantum-safe\n", host,
+		     paddr, group ? group : "no key exchange",
+		     safe ? "" : "not ");
+	else
+		info("t48pq: TLS from %J: %s, %squantum-safe\n", paddr,
+		     group ? group : "no key exchange", safe ? "" : "not ");
+	return 0;
+}
+
+
+/* every request, just before it goes */
+static int send_handler(enum sip_transp tp, const struct sa *dst,
+			const char *host, const char *group,
+			const struct mbuf *mb, void *arg)
+{
+	struct ua *ua = ua_of_request(mb);
+	const char *why;
+	struct pl met = PL("?");
+	(void)arg;
+
+	if (!pq_only(ua))
+		return 0;
+	if (tp == SIP_TRANSP_TLS && t48pq_group_safe(group))
+		return 0;
+	why = tp != SIP_TRANSP_TLS ? sip_transp_name(tp) :
+		group ? group : "no key exchange";
+	(void)re_regex((const char *)mbuf_buf(mb), mbuf_get_left(mb),
+		       "[A-Z]+", &met);
+	warning("t48pq: %s: %r to %s (%J) refused: %s, not quantum-safe\n",
+		account_aor(ua_account(ua)), &met, host ? host : "?", dst,
+		why);
+	module_event("t48pq", "refused", ua, NULL, "%s", why);
+	return EKEYREJECTED;
+}
+
+
+/* the start of the line after p, or end */
+static const char *next_line(const char *p, const char *end)
+{
+	const char *nl = memchr(p, '\n', end - p);
+
+	return nl ? nl + 1 : end;
+}
+
+
+/* the offer's audio carries an SDES key that baresip's srtp takes */
+static bool offer_has_key(const struct sip_msg *msg)
+{
+	static const char *const suites[] = {
+		"AES_CM_128_HMAC_SHA1_80", "AES_CM_128_HMAC_SHA1_32",
+		"AEAD_AES_128_GCM", "AEAD_AES_256_GCM",
+	};
+	const char *p, *end;
+	bool audio = false;
+	size_t i;
+
+	if (!msg->mb || !mbuf_get_left(msg->mb))
+		return true;    /* no offer: the answer in the ACK is checked */
+	p = (const char *)mbuf_buf(msg->mb);
+	end = p + mbuf_get_left(msg->mb);
+	for (; p < end; p = next_line(p, end)) {
+		const char *s;
+
+		if (end - p > 2 && !memcmp(p, "m=", 2)) {
+			if (audio)
+				break;          /* past the audio section */
+			audio = end - p > 8 && !memcmp(p, "m=audio ", 8);
+			continue;
+		}
+		if (!audio || end - p < 9 || memcmp(p, "a=crypto:", 9))
+			continue;
+		/* a=crypto:<tag> <suite> inline:<key> */
+		s = memchr(p, ' ', next_line(p, end) - p);
+		for (i = 0; s && i < RE_ARRAY_SIZE(suites); i++) {
+			size_t n = strlen(suites[i]);
+
+			if (end - s > (long)n + 9 &&
+			    !memcmp(s + 1, suites[i], n) && s[1 + n] == ' ' &&
+			    !memcmp(s + 2 + n, "inline:", 7) &&
+			    s[9 + n] != '\r' && s[9 + n] != '\n')
+				return true;
+		}
+	}
+	return false;
 }
 
 
@@ -174,12 +271,14 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		struct ua *ua = uag_find_msg(msg);
 		const char *group = sip_msg_tls_group(msg), *why = NULL;
 
-		if (!ua || !pq_only(ua))
+		if (!pq_only(ua))
 			return;
 		if (!t48pq_group_safe(group))
 			why = group ? group : "no TLS";
 		else if (!sdes(ua))
 			why = media_why(ua);
+		else if (!offer_has_key(msg))
+			why = "no SRTP key offered";
 		if (!why)
 			return;
 		(void)sip_treply(NULL, uag_sip(), msg, 488,
@@ -193,8 +292,27 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		return;
 	}
 
+	if (ev == BEVENT_CALL_LOCAL_SDP) {
+		/* an offer only goes out through the server over TLS, where
+		 * every request is asked about (above) */
+		struct call *call = bevent_get_call(event);
+		struct ua *ua = call_get_ua(call);
+		const char *ob, *t = bevent_get_text(event);
+
+		if (!call || !pq_only(ua) || !t || strcmp(t, "offer"))
+			return;
+		ob = account_outbound(ua_account(ua), 0);
+		if (ob && strstr(ob, "transport=tls"))
+			return;
+		warning("t48pq: %s: call %s refused: no TLS route to the"
+			" server\n", account_aor(ua_account(ua)),
+			call_peeruri(call));
+		module_event("t48pq", "call_refused", ua, call, "no TLS route");
+		bevent_set_error(event, EPERM);
+		return;
+	}
+
 	if (ev == BEVENT_CALL_ESTABLISHED) {
-		/* a backstop: what is above, and t48-sip, should leave none */
 		struct call *call = bevent_get_call(event);
 		struct ua *ua = call_get_ua(call);
 		const char *group;
@@ -207,6 +325,8 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 			refuse_call(call, group ? group : "no TLS");
 		else if (!sdes(ua))
 			refuse_call(call, media_why(ua));
+		else if (!stream_is_secure(audio_strm(call_audio(call))))
+			later_add(call, NULL, RECHECK_MS);
 	}
 }
 
@@ -218,6 +338,7 @@ static int module_init(void)
 	if (err)
 		return err;
 	sip_set_tls_handler(uag_sip(), tls_handler, NULL);
+	sip_set_send_handler(uag_sip(), send_handler, NULL);
 	return 0;
 }
 
@@ -225,9 +346,9 @@ static int module_init(void)
 static int module_close(void)
 {
 	sip_set_tls_handler(uag_sip(), NULL, NULL);
+	sip_set_send_handler(uag_sip(), NULL, NULL);
 	bevent_unregister(event_handler);
-	tmr_cancel(&later.tmr);
-	later.n = 0;
+	list_flush(&laters);
 	return 0;
 }
 

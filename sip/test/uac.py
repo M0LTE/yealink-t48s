@@ -24,6 +24,7 @@ the audio.
     rel100              send 183 reliably first (needs the caller's support)
     slow-update         answer UPDATE with 100 Trying, then 200 half a second later
     hold=SECONDS        how long to wait for refreshes and the BYE (default 10)
+    savp-nokey          answer RTP/SAVP with no a=crypto (quantum-safe test)
 """
 import random, re, socket, sys, threading, time
 
@@ -125,12 +126,13 @@ class Peer:
 
 
 def opts(args):
-    o = {"hdr": [], "refresh": [], "hold": None, "answer-after": None, "expect-bye": False, "rel100": False, "no-update": False, "slow-update": False}
+    o = {"hdr": [], "refresh": [], "hold": None, "answer-after": None, "expect-bye": False, "rel100": False, "no-update": False,
+         "slow-update": False, "savp-nokey": False}
     for a in args:
         k, _, v = a.partition("=")
         if k in ("hdr", "refresh"):
             o[k].append(v)
-        elif k in ("expect-bye", "rel100", "no-update", "slow-update"):
+        elif k in ("expect-bye", "rel100", "no-update", "slow-update", "savp-nokey"):
             o[k] = True
         else:
             o[k] = v
@@ -297,7 +299,8 @@ def answer(port, o):
                 if r2 and r2[0].startswith("PRACK"):
                     p.reply(r2[0], r2[1], r2[3], 200, "OK")
                     print("got PRACK rack=%s" % hdr(r2[1], "rack"), flush=True)
-            body200 = "" if o["rel100"] else SDP % p.rtp
+            sdp = SDP.replace("RTP/AVP", "RTP/SAVP") if o["savp-nokey"] else SDP
+            body200 = "" if o["rel100"] else sdp % p.rtp
             p.reply(first, h, src, 200, "OK", extra + "Allow: INVITE, ACK, BYE, CANCEL, OPTIONS, UPDATE, PRACK\r\n", body200)
             p.send_audio(body)
             end = time.time() + hold

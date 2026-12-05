@@ -324,7 +324,10 @@ static void draw_idle(void)
         if (def && t48_text_width(&t48_font_normal, line) > w - 112) def = 0;
         ui_tile(x, y, w, ACC_H, 0, &ink);
         ui_lamp(x + 12, y + ACC_H / 2 - 6, c);
-        t48_text_fit(&ui, x + 34, y + (ACC_H - t48_font_normal.height) / 2, w - (def ? 112 : 44), &t48_font_normal, ink.text, line);
+        /* a long state ("not quantum-safe") in smaller type rather than cut short */
+        const t48_font *af = t48_text_width(&t48_font_normal, line) > w - (def ? 112 : 44) &&
+                             t48_text_width(&t48_font_small, line) <= w - (def ? 112 : 44) ? &t48_font_small : &t48_font_normal;
+        t48_text_fit(&ui, x + 34, y + (ACC_H - af->height) / 2, w - (def ? 112 : 44), af, ink.text, line);
         if (def) t48_text_right(&ui, x + w - 12, y + (ACC_H - t48_font_small.height) / 2, &t48_font_small, ink.dim, "Default");
     }
     /* One row of notices, the most important first: the standing notice from a file

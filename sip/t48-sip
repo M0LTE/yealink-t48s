@@ -95,7 +95,12 @@ account() {
     [ -n "$domain" ] || { echo "t48-sip: $f: domain is missing" >&2; return 1; }
     case "$transport" in udp|tcp|tls) ;; *) echo "t48-sip: $f: transport must be udp, tcp or tls" >&2; return 1 ;; esac
     # quantum-safe only (docs/sip.md#quantum-safe): TLS or nothing
-    case "$pqonly" in on|yes|true|1) pqonly=on ;; *) pqonly=off ;; esac
+    # on or off, as the shell and the web setup page write it and read it
+    case "$pqonly" in
+        on) ;;
+        off|'') pqonly=off ;;
+        *) echo "t48-sip: $f: quantum_safe_only: on or off; using off" >&2; pqonly=off ;;
+    esac
     if [ $pqonly = on ] && [ "$transport" != tls ]; then
         echo "t48-sip: $f: quantum-safe only needs transport tls; account not used" >&2
         return 1
@@ -190,10 +195,13 @@ account() {
     # (baresip's srtp); compulsory, RTP/SAVP, no call without SRTP
     # (srtp-mand); dtls, DTLS-SRTP (UDP/TLS/RTP/SAVPF)
     # quantum-safe only: SDES keys inside the TLS connection, so Compulsory
-    # (DTLS-SRTP was turned away above: DTLS 1.2, a classic key exchange)
+    # (DTLS-SRTP was turned away above: DTLS 1.2, a classic key exchange).
+    # Every request goes through the server over TLS, whatever a dialled
+    # address, a transfer or a 3xx names: t48pq checks that connection.
     if [ $pqonly = on ]; then
         line="$line;extra=t48pq"
         srtp=compulsory
+        [ -n "$proxy" ] || line="$line;outbound=\"sip:$domain;transport=tls\""
     fi
     case "$srtp" in
         off|no|false|0|'') ;;

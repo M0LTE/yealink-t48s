@@ -942,7 +942,10 @@ void phone_sip_response(const char *token, int ok, const char *data)
 {
     if (ok) return;
     logmsg("sip: %s failed: %.80s", token, data);
-    if (!strcmp(token, "dial") && P.st == PH_OUTGOING && !P.c.id[0]) {
+    if (!strcmp(token, "dial") && P.st == PH_OUTGOING && P.c.pq_refused) {
+        /* t48pq refused the call before its INVITE was made (docs/sip.md#quantum-safe) */
+        finish("Not quantum-safe", NULL, T48AC_TONE_ERROR);
+    } else if (!strcmp(token, "dial") && P.st == PH_OUTGOING && !P.c.id[0]) {
         finish("Call failed", "Invalid number", T48AC_TONE_ERROR);
     } else if ((!strcmp(token, "hold") || !strcmp(token, "resume")) && !P.o_st) {
         P.c.held = !P.c.held;
@@ -1031,10 +1034,11 @@ void phone_sip_event(const char *type, const char *j, const char *e)
             }
         }
         {
-            /* the call being made: its account's server refused, or this very call */
+            /* the call being made: a request of its account refused before the call had an id, or this very call */
             char id[160] = "";
             t48_json_str(t48_json_get(j, e, "id"), e, id, sizeof id);
-            if (P.c.acct == acct && ((P.st == PH_OUTGOING && !P.c.answered && !id[0]) || (id[0] && !strcmp(id, P.c.id))))
+            if (P.c.acct == acct && ((!id[0] && !strncmp(what, "refused,", 8) && P.st == PH_OUTGOING && !P.c.answered && !P.c.id[0]) ||
+                                     (id[0] && !strcmp(id, P.c.id))))
                 P.c.pq_refused = 1;
         }
         update_lamps();
@@ -1138,6 +1142,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         uri_user(to ? to + 1 : "", who, sizeof who);
         logmsg("phone: call forwarded by the far end to %s", who);
         P.c.id[0] = 0;
+        P.c.secure = P.c.tlspq = 0;   /* the new call says for itself */
         if (who[0]) set_peer(&P.c, who, NULL);
         snprintf(P.note, sizeof P.note, "Forwarded");
         changed();
@@ -1207,15 +1212,20 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         uri_user(peer, who, sizeof who);
         set_peer(&P.c, who, name);
         P.c.held = P.c.remote_held = 0;
+        /* a new call: what the old one was says nothing about it (below) */
+        P.c.secure = P.c.tlspq = 0;
         changed();
-        return;
+        ours = 1;
     }
     if (!ours) return;
-    if (sync) P.c.secure = t48_json_true(t48_json_get(j, e, "secure"), e);
-    /* the key exchange its SIP came over, once known: with the INVITE in, the 2xx out */
-    if (t48_json_get(j, e, "tlsgroup")) {
-        int pq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
-        if (pq && !P.c.tlspq) logmsg("phone: the call's SIP is quantum-safe");
+    /* t48ctrl says on every call event whether its audio is SRTP now; CALL_MENC can come first */
+    if (t48_json_get(j, e, "secure") && strcmp(type, "MENC"))
+        P.c.secure = t48_json_true(t48_json_get(j, e, "secure"), e);
+    /* the key exchange its SIP came over: with the INVITE in, the 2xx out. None (not yet, or its
+     * connection gone): not quantum-safe */
+    if (strcmp(type, "CLOSED")) {
+        int pq = t48_json_get(j, e, "tlsgroup") && t48_json_true(t48_json_get(j, e, "tlspq"), e);
+        if (pq != P.c.tlspq) logmsg("phone: the call's SIP is %squantum-safe", pq ? "" : "not ");
         P.c.tlspq = pq;
     }
 

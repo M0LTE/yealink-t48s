@@ -18,6 +18,7 @@
  *    CALL_ESTABLISHED for each call. So a restarted shell picks a call back
  *    up. The command "sync" asks for the same again. A call's "secure"
  *    says its audio is SRTP, as the CALL_MENC event did (issue #78).
+ *  - Live call events carry "secure" too, as it stands at that moment.
  *  - Quantum-safe (docs/sip.md#quantum-safe): REGISTER_OK and call events,
  *    live and caught up, carry "tlsgroup", the key exchange of the TLS
  *    connection the registration was answered on or the call set up over
@@ -228,6 +229,17 @@ static int add_tls(struct odict *od, const char *group)
 	err |= odict_entry_add(od, "tlspq", ODICT_BOOL,
 			       t48pq_group_safe(group));
 	return err;
+}
+
+
+/* on every live call event: its audio is SRTP now, and the key exchange it
+ * was set up over, so the shell never depends on the order of events */
+static int add_call(struct odict *od, const struct call *call)
+{
+	int err = odict_entry_add(od, "secure", ODICT_BOOL,
+				  stream_is_secure(audio_strm(call_audio(call))));
+
+	return err | add_tls(od, sip_msg_tls_group(call_setup_msg(call)));
 }
 
 
@@ -622,8 +634,7 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 	if (odict_entry_add(od, "event", ODICT_BOOL, true) ||
 	    bevent_odict_encode(od, event) ||
 	    (bevent_get_call(event) && ev != BEVENT_CALL_CLOSED &&
-	     add_tls(od, sip_msg_tls_group(
-			     call_setup_msg(bevent_get_call(event))))) ||
+	     add_call(od, bevent_get_call(event))) ||
 	    (ev == BEVENT_REGISTER_OK &&
 	     add_tls(od, ua_tls_group(bevent_get_ua(event))))) {
 		warning("t48ctrl: cannot encode an event\n");

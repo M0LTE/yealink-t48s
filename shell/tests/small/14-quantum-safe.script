@@ -16,6 +16,7 @@ key 0
 key 2
 key soft1
 waitstate phone incall 4000
+expectstate quantumsafe 0
 run sh -c "echo secure > simdata/sip.sock.cmd"
 waitstate quantumsafe 1 3000
 expectstate encrypted 1

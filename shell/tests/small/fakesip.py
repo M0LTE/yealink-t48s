@@ -10,7 +10,9 @@ SOCKET.cmd is done and the file removed:
     tls GROUP                 registrations and calls are over TLS with that key exchange (tlsgroup,
                               tlspq: docs/sip.md#quantum-safe); every account registers again
     pqrefused GROUP           t48pq refuses the first account's server, which chose GROUP: the
-                              account's registration fails, and so does the next call dialled"""
+                              account's registration fails, and so does the next call dialled
+    transfer NUMBER           the far end transfers us: baresip's new call to NUMBER, plain RTP
+                              over no TLS, takes the place of the one up"""
 import json
 import os
 import select
@@ -83,7 +85,17 @@ while True:
                     send(c, event=True, type="REGISTER_FAIL", accountaor=aors[0], param="Key was rejected by service [129]")
                 elif words and words[0] == "secure":
                     for call in calls.values():
+                        call["secure"] = True
                         send(c, type="CALL_MENC", **dict(call, param="0,audio,AES_CM_128_HMAC_SHA1_80"))
+                elif words and words[0] == "transfer":
+                    old = list(calls)
+                    call = new_call("outgoing", words[1])
+                    for k in ("tlsgroup", "tlspq"):
+                        call.pop(k, None)
+                    call["secure"] = False
+                    send(c, type="CALL_ESTABLISHED", **call)
+                    for cid in old:
+                        send(c, type="CALL_CLOSED", **dict(calls.pop(cid), param="Call transferred"))
             if not select.select([c], [], [], 0.05)[0]:
                 continue
             d = c.recv(4096)
