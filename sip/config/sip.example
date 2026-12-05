@@ -26,9 +26,13 @@ domain=sip.example.com
 # session_timer=1800      session timer (RFC 4028) every this many seconds (90 or more); off by default
 # 100rel=off              reliable provisional responses (PRACK): off, on or required
 # srtp=optional           media encryption: off (not set), optional (SRTP when the far
-#                         end takes it), compulsory (no call without SRTP) or dtls (DTLS-SRTP)
-# quantum_safe_only=on    only quantum-safe calls: TLS with a post-quantum key exchange and
-#                         SRTP Compulsory; anything else is refused (docs/sip.md#quantum-safe)
+#                         end takes it), compulsory (no call without SRTP) or dtls (DTLS-SRTP,
+#                         end to end with DTLS 1.3 where the far end can: docs/e2e.md)
+# quantum_safe_only=on    only quantum-safe calls, each level with the ones before: on, to the
+#                         server (TLS with a post-quantum key exchange, SRTP Compulsory); e2e,
+#                         end to end too (DTLS-SRTP over DTLS 1.3 with ML-KEM); verified, and the
+#                         far end's code confirmed or its key remembered. Anything else is refused
+#                         (docs/sip.md#quantum-safe, docs/e2e.md)
 # ringtone=chime          standard, long, chime, pulse, or custom (the web setup page)
 # forward_always=on       call forwarding, each kind on or off with its own number
 # forward_always_to=1003

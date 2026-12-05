@@ -1,0 +1,309 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# End-to-end post-quantum calls (docs/e2e.md): DTLS-SRTP over DTLS 1.3 with
+# an ML-KEM key exchange between two baresips, the code both people read out,
+# remembered keys, and a server in the middle. All on loopback, through the
+# test Kamailio; alice and bob run through t48-sip as on the phone, each with
+# its own identity key, made at the first call.
+#
+#   0. the code and the key store on their own (e2e-unit.c)
+#   1. alice and bob, srtp=dtls: DTLS 1.3, X25519MLKEM768, the same code,
+#      tones both ways; both confirm it
+#   2. again: verified at once by the remembered keys
+#   3. the server sends alice's call to mallory, who calls bob as alice:
+#      each side's code differs, and both warn that the key changed. And the
+#      same with keys nobody remembers: the codes still differ
+#   4. a far end that only does DTLS 1.2 (OpenSSL limited to it): a plain
+#      DTLS-SRTP call, and refused by an account that is quantum-safe only,
+#      end to end
+#   5. quantum-safe only, verified: a remembered key stays up; a new one is
+#      ended when not confirmed in time
+#   6. alice as the ARM binary under qemu-arm: end to end, the same code
+#   7. bob as an older phone, with baresip's own dtls_srtp: given
+#      STOCK_BARESIP (a build of main before t48e2e) and STOCK_SIP (that
+#      checkout's sip/), a plain DTLS-SRTP call; with STOCK41_BARESIP (the
+#      same on OpenSSL 4.1) DTLS 1.3, shown only the P-256 certificate.
+#      Skipped without them
+#   8. failing closed: bob's RTP DTLS sent to a black hole (udpsink.py) so
+#      only RTCP's finishes: nothing flows; no rtcp-mux; and attackers, by
+#      t48e2e_test_attack: a different certificate on RTCP, a fingerprint
+#      not in the SDP, a nonce withheld, a commitment changed, a second
+#      DTLS connection; and an identity key that cannot be read
+#
+#   sip/test/e2e-test.sh        in the sip/Dockerfile container, after
+#                               sip/build.sh and TARGET=host sip/build.sh.
+#                               About 5 minutes. SECTIONS=34 runs only
+#                               those.
+set -e
+SIP=$(cd "$(dirname "$0")/.." && pwd)
+T=${T:-$HOME/src-build/t48s}
+HOST_BARESIP=${HOST_BARESIP:-$T/sip-host/bin/baresip}
+ARM_BARESIP=${ARM_BARESIP:-$T/sip-arm/bin/baresip}
+W=${W:-/tmp/t48-sip-test}
+rm -rf $W/* && mkdir -p $W
+SECTIONS=${SECTIONS:-012345678}
+on() { case "$SECTIONS" in *$1*) return 0 ;; esac; return 1; }
+FAILS=0
+PIDS= MITM= MALLORY_BIN= MALLORY_SIP= BOB_CONF= BOB_BIN= BOB_SIP= ALICE_BIN= SIP2= ALICE_CFG= BOB_CFG= ALICE_PORTS= SINK=
+cleanup() { kill $PIDS $KAM $SINK 2>/dev/null || true; }
+trap cleanup EXIT
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
+
+if on 0; then
+echo "== 0. the code and the key store"
+P=$(dirname "$HOST_BARESIP")/../prefix
+cc -std=gnu99 -Wall -Wextra -O1 -I"$P/include" -I"$SIP/modules/t48e2e" -o $W/e2e-unit \
+    "$SIP/test/e2e-unit.c" "$SIP/modules/t48e2e/sas.c" "$SIP/modules/t48e2e/keys.c" \
+    "$P/lib/libcrypto.a" -lpthread
+if $W/e2e-unit $W/unit; then pass "unit"; else fail "unit"; fi
+fi
+
+kam_start() { # [DEFINE...]
+    defs=
+    for d in "$@"; do defs="$defs -A $d"; done
+    kamailio -f "$SIP/test/kamailio.cfg" $defs -DD -E -Y $W -w $W >$W/kamailio.log 2>&1 &
+    KAM=$!
+    sleep 1
+}
+kam_stop() { kill $KAM 2>/dev/null || true; wait $KAM 2>/dev/null || true; KAM=; }
+
+# a far end limited to DTLS 1.2 and classic groups, as an older phone
+cat > $W/classic.cnf <<EOF
+openssl_conf = conf
+[conf]
+ssl_conf = ssl
+[ssl]
+system_default = sys
+[sys]
+MaxProtocol = DTLSv1.2
+Groups = x25519:P-256
+EOF
+
+# instance NAME BINARY PORT SETTINGS SOURCE PLAYER [OPENSSL_CONF [SIPDIR]]
+# Each has its own identity key in $W/NAME-e2e, which outlives the instance.
+# (env: CFG, extra config lines; PORTS, the RTP port range)
+instance() {
+    d=$W/$1 S=${8:-$SIP}
+    ports=${PORTS:-$(( ($3 - 5090) * 100 + 30000 ))-$(( ($3 - 5090) * 100 + 30099 ))}
+    mkdir -p $d
+    sed -e "s|^sip_listen.*|sip_listen\t\t127.0.0.1:$3|" \
+        -e "s|^rtp_ports.*|rtp_ports\t\t$ports|" \
+        -e "s|^audio_source.*|audio_source\t\t$5|" \
+        -e "s|^audio_player.*|audio_player\t\t$6|" \
+        "$S/config/config" > $d/config.in
+    printf 'net_interface\t\t127.0.0.1\nt48e2e_verify_seconds\t3\nt48e2e_sas_seconds\t3\n' >> $d/config.in
+    [ -z "$CFG" ] || printf "$CFG\n" >> $d/config.in
+    printf 'user=%s\npassword=test-only-%s\ndomain=127.0.0.1\nregister_seconds=60\nmwi=off\n%s\n' \
+        "$1" "$1" "$4" | tr ' ' '\n' > $d/sip
+    rm -f $d/sip2
+    [ -z "$SIP2" ] || printf "$SIP2" > $d/sip2
+    case "$2" in *sip-arm*) BIN="qemu-arm $2" ;; *) BIN=$2 ;; esac
+    printf '#!/bin/sh\n%sexec %s "$@"\n' "${7:+OPENSSL_CONF=$7 export OPENSSL_CONF; }" "$BIN" > $d/baresip
+    chmod +x $d/baresip
+    T48_SIP_SETTINGS=$d/sip T48_SIP_CONFIG=$d/config.in T48_SIP_RUN=$d/run BARESIP=$d/baresip \
+        T48_SIP_E2E=$W/$1-e2e T48_SIP_TEST=1 "$S/t48-sip" -c >$d/log 2>&1 &
+    PIDS="$PIDS $!"
+}
+stop() { kill $PIDS 2>/dev/null || true; wait $PIDS 2>/dev/null || true; PIDS=; }
+registered() { # NAME...
+    for n in "$@"; do
+        PYTHONPATH="$SIP/test" python3 -c '
+import sys
+from ctrl import Ctrl
+c = Ctrl("x", sys.argv[1]); c.events = []
+sys.exit(0 if "OK" in c.cmd("reginfo")["data"] else 1)' $W/$n/run/ctrl.sock 2>/dev/null || return 1
+    done
+}
+wait_registered() {
+    i=0
+    until registered "$@"; do i=$((i + 1)); [ $i -lt 40 ] || return 1; sleep 0.5; done
+}
+
+# call NAME "ALICE SETTINGS" "BOB SETTINGS" CHECKS...
+# (env: ALICE_BIN, ALICE_CFG, ALICE_PORTS, BOB_BIN, BOB_CFG, BOB_CONF, BOB_SIP,
+# MITM)
+call() {
+    name=$1 as=$2 bs=$3
+    shift 3
+    echo "-- $name"
+    rm -f $W/*.wav
+    CFG=$ALICE_CFG PORTS=$ALICE_PORTS
+    instance alice "${ALICE_BIN:-$HOST_BARESIP}" 5091 "$as" ausine,440 aufile,$W/alice-heard.wav
+    CFG=$BOB_CFG PORTS=
+    instance bob "${BOB_BIN:-$HOST_BARESIP}" 5093 "$bs" ausine,1000 aufile,$W/bob-heard.wav "$BOB_CONF" "$BOB_SIP"
+    CFG=
+    if [ -n "$MITM" ]; then
+        # mallory: her own account, and alice's, not registered, to call bob as her
+        SIP2='user=alice\npassword=test-only-alice\ndomain=127.0.0.1\nregister_seconds=0\nmwi=off\nsrtp=dtls\n'
+        instance mallory "${MALLORY_BIN:-$HOST_BARESIP}" 5095 "srtp=dtls" ausine,700 aufile,$W/mallory-heard.wav \
+            "" "$MALLORY_SIP"
+        SIP2=
+        wait_registered alice bob mallory || true
+    else
+        wait_registered alice bob || true
+    fi
+    if PYTHONPATH="$SIP/test" python3 "$SIP/test/e2e_call.py" $W "$@"; then pass "$name"; else fail "$name"; fi
+    grep -h "t48e2e: .*\(end to end\|post-quantum\|code\|refused\|changed\)" $W/alice/log $W/bob/log | sed "s/.*t48e2e:/  log: t48e2e:/" | head -6
+    stop
+    for n in alice bob mallory; do [ -f $W/$n/log ] && mv $W/$n/log $W/$name-$n.log; done
+    return 0
+}
+
+if on 1 || on 2; then
+kam_start
+echo "== 1. a first call: end to end, a code to read out, confirmed"
+call first "srtp=dtls" "srtp=dtls" e2e new same-code confirm tones
+echo "== 2. the next call: verified by the remembered keys"
+call again "srtp=dtls" "srtp=dtls" e2e remembered same-code tones
+kam_stop
+fi
+
+if on 3; then
+echo "== 3. the server puts mallory in the middle"
+kam_start WITH_MITM
+MITM=1
+call mitm "srtp=dtls" "srtp=dtls" mitm e2e other-code changed
+rm -rf $W/alice-e2e $W/bob-e2e $W/mallory-e2e
+call mitm-fresh "srtp=dtls" "srtp=dtls" mitm e2e new other-code
+MITM=
+kam_stop
+fi
+
+kam_start
+if on 4; then
+echo "== 4. a far end with DTLS 1.2 only"
+# bob with no identity (unseeded, so it names none) and limited to DTLS 1.2:
+# a far end that is not a phone like this one
+BOB_CONF=$W/classic.cnf BOB_CFG='t48e2e_test_attack\tnoseed'
+rm -rf $W/bob-e2e
+call classic "srtp=dtls" "srtp=dtls" alice-classic tones
+call classic-refused "quantum_safe_only=e2e" "srtp=dtls" refused=DTLSv1.2 no-secure
+# the same, but it names an ML-DSA identity: then it must show it
+BOB_CFG=
+call classic-named "srtp=dtls" "srtp=dtls" "refused=not its identity" no-secure
+BOB_CONF=
+fi
+
+if on 5; then
+echo "== 5. quantum-safe only, verified"
+rm -rf $W/alice-e2e $W/bob-e2e
+call verified-first "quantum_safe_only=verified" "srtp=dtls" e2e new ends-after=3
+call verified-confirm "srtp=dtls" "srtp=dtls" e2e same-code confirm
+call verified-remembered "quantum_safe_only=verified" "srtp=dtls" e2e remembered stays
+fi
+
+if on 6 && command -v qemu-arm >/dev/null && [ -x "$ARM_BARESIP" ]; then
+    echo "== 6. the ARM binary under qemu-arm"
+    ALICE_BIN=$ARM_BARESIP
+    call arm "srtp=dtls" "srtp=dtls" e2e same-code tones
+    ALICE_BIN=
+    grep -h "handshake" $W/arm-alice.log | sed "s/.*t48e2e:/  log: t48e2e:/"
+fi
+if on 7 && [ -x "$STOCK_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
+    echo "== 7. an older phone, with baresip's dtls_srtp"
+    BOB_BIN=$STOCK_BARESIP BOB_SIP=$STOCK_SIP
+    call stock "srtp=dtls" "srtp=dtls" alice-classic tones
+    call stock-refused "quantum_safe_only=e2e" "srtp=dtls" refused=DTLSv1.2 no-secure
+    BOB_BIN= BOB_SIP=
+fi
+if on 7 && [ -x "$STOCK41_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
+    echo "== 7. the same, built on OpenSSL 4.1: DTLS 1.3, and it is shown the P-256 certificate"
+    BOB_BIN=$STOCK41_BARESIP BOB_SIP=$STOCK_SIP
+    rm -rf $W/alice-e2e
+    call stock41 "srtp=dtls" "srtp=dtls" alice-e2e sas-failed=none confirm-refused tones
+    BOB_BIN= BOB_SIP=
+    # a server that strips a=t48e2e-fingerprint and puts in the middle a
+    # DTLS-SRTP stack without the code (the stock build): on a first call it
+    # cannot be told from a far end without codes; once keys are
+    # remembered, both sides say the key changed
+    kam_stop
+    echo "== 7. the identity attribute stripped, someone without codes in the middle"
+    rm -rf $W/alice-e2e $W/bob-e2e
+    kam_start STRIP_ID WITH_MITM
+    MITM=1 MALLORY_BIN=$STOCK41_BARESIP MALLORY_SIP=$STOCK_SIP
+    call strip-first "srtp=dtls" "srtp=dtls" mitm alice-e2e sas-failed=none confirm-refused
+    MITM= MALLORY_BIN= MALLORY_SIP=
+    kam_stop
+    kam_start
+    call strip-pin "srtp=dtls" "srtp=dtls" e2e same-code confirm
+    kam_stop
+    kam_start STRIP_ID WITH_MITM
+    MITM=1 MALLORY_BIN=$STOCK41_BARESIP MALLORY_SIP=$STOCK_SIP
+    call strip-known "srtp=dtls" "srtp=dtls" mitm changed sas-failed=none confirm-refused
+    MITM= MALLORY_BIN= MALLORY_SIP=
+    kam_stop
+    kam_start
+fi
+kam_stop
+
+if on 8; then
+echo "== 8. failing closed, and attackers"
+rm -rf $W/alice-e2e $W/bob-e2e
+sink_start() { rm -f $W/sink.json; python3 "$SIP/test/udpsink.py" 40000 $W/sink.json & SINK=$!; sleep 0.3; }
+sink_stop() { kill $SINK 2>/dev/null || true; wait $SINK 2>/dev/null || true; SINK=; }
+# the server points bob's RTP at a black hole and leaves RTCP alone: RTCP's
+# DTLS finishes first and alone. No audio may flow, clear or otherwise.
+kam_start SINK_RTP
+sink_start
+ALICE_PORTS=30100-30101
+call rtp-dtls-dropped "srtp=dtls" "srtp=dtls" no-secure sink-quiet "logged=audio RTCP: SRTP"
+BOB_CONF=$W/classic.cnf BOB_CFG='t48e2e_test_attack\tnoseed'
+rm -rf $W/bob-e2e.kept; [ ! -d $W/bob-e2e ] || mv $W/bob-e2e $W/bob-e2e.kept
+call rtp-dtls-dropped-classic "quantum_safe_only=e2e" "srtp=dtls" refused=DTLSv1.2 no-secure sink-quiet
+[ ! -d $W/bob-e2e.kept ] || { rm -rf $W/bob-e2e && mv $W/bob-e2e.kept $W/bob-e2e; }
+BOB_CONF= BOB_CFG= ALICE_PORTS=
+sink_stop
+kam_stop
+# no rtcp-mux: two DTLS connections, both checked, the audio secure after both
+kam_start NO_MUX
+call no-mux "srtp=dtls" "srtp=dtls" e2e same-code tones "logged=audio RTCP: SRTP"
+BOB_CFG='t48e2e_test_attack\trtcpcert'
+call rtcp-cert "srtp=dtls" "srtp=dtls" "refused=certificate changed" no-secure
+BOB_CFG=
+kam_stop
+# a certificate the SDP did not name
+kam_start BAD_FP
+call bad-fingerprint "srtp=dtls" "srtp=dtls" "bob-refused=certificate not in SDP" no-secure
+kam_stop
+kam_start
+# a far end that commits and never reveals, or changes its commitment
+BOB_CFG='t48e2e_test_attack\twithhold'
+call withhold "quantum_safe_only=e2e" "srtp=dtls" "refused=code withheld" sas-failed=withheld
+call withhold-plain "srtp=dtls" "srtp=dtls" sas-failed=withheld confirm-refused stays
+BOB_CFG='t48e2e_test_attack\trecommit'
+call recommit "quantum_safe_only=e2e" "srtp=dtls" "refused=code mismatch" sas-failed=mismatch
+# a second DTLS connection once the keys are in: not taken, the call goes on
+BOB_CFG='t48e2e_test_attack\trehandshake'
+call rehandshake "srtp=dtls" "srtp=dtls" e2e same-code stays tones "once=audio RTP: SRTP"
+grep -q "test: a second DTLS connection" $W/rehandshake-bob.log && pass "bob tried a second connection" ||
+    fail "bob tried a second connection"
+BOB_CFG=
+# a far end that names its ML-DSA identity and shows the P-256 certificate
+BOB_CFG='t48e2e_test_attack\tshowp256'
+call show-p256 "srtp=dtls" "srtp=dtls" "refused=not its identity" no-secure
+BOB_CFG=
+# no seeded random number generator (Linux 3.6 before a seed was saved after
+# real uptime): an e2e account takes no call, in or out; another makes no
+# identity and shows no code
+ALICE_CFG='t48e2e_test_attack\tnoseed'
+call noseed-out "quantum_safe_only=e2e" "srtp=dtls" dial-fails "logged=random seed not saved"
+rm -rf $W/alice-e2e
+call noseed-plain "srtp=dtls" "srtp=dtls" alice-e2e "sas-failed=no random seed" confirm-refused tones
+[ ! -e $W/alice-e2e/identity.pem ] && pass "no identity made unseeded" || fail "no identity made unseeded"
+ALICE_CFG= BOB_CFG='t48e2e_test_attack\tnoseed'
+call noseed-in "srtp=dtls" "quantum_safe_only=e2e" dial-fails
+grep -q "call refused: random seed not saved" $W/noseed-in-bob.log && pass "bob refused it: no seed" ||
+    fail "bob refused it: no seed"
+BOB_CFG=
+# an identity key that cannot be read: no call at all, never plain RTP
+mkdir -p $W/alice-e2e && echo "not a key" > $W/alice-e2e/identity.pem
+call bad-identity "quantum_safe_only=e2e" "srtp=dtls" dial-fails logged=unusable
+call bad-identity-plain "srtp=dtls" "srtp=dtls" dial-fails logged=unusable
+rm -f $W/alice-e2e/identity.pem
+kam_stop
+fi
+
+echo "failures: $FAILS"
+[ $FAILS = 0 ]

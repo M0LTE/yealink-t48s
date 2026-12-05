@@ -68,7 +68,7 @@ run ./apply sip
 wait 2500
 waitstate sip up 10000
 waitstate reg ok 15000
-run grep -q ";mediaenc=dtls_srtp" phone/run/accounts
+run grep -q ";mediaenc=t48e2e" phone/run/accounts
 key 1
 key 0
 key 0

@@ -30,7 +30,7 @@ RE=re-4.13.0
 BARESIP=baresip-4.13.0
 G722=libg722-1.2.8
 OPUS=opus-1.6.1
-OPENSSL=openssl-3.6.2
+OPENSSL=openssl-4.1.0
 
 # Modules compiled into the binary. account: the accounts file; menu: the call
 # commands (dial, accept, hangup) that t48ctrl runs; opus, g711, libg722:
@@ -43,10 +43,11 @@ OPENSSL=openssl-3.6.2
 # t48keepalive (keeps NAT bindings open between registrations), t48timer
 # (session timers, with the baresip patch in sip/patches), t48pq (logs each
 # TLS connection's key exchange and holds quantum-safe only accounts to it).
-# srtp and dtls_srtp: media encryption, per account (SDES and DTLS-SRTP,
-# issue #78).
-MODULES="account;menu;opus;g711;libg722;auresamp;aufile;ausine;stdio;srtp;dtls_srtp"
-APP_MODULES="t48audio;t48ctrl;t48mwi;t48keepalive;t48timer;t48pq"
+# srtp: SDES media encryption, per account (issue #78). t48e2e: DTLS-SRTP,
+# end to end and post-quantum with DTLS 1.3, with a code to read out and
+# remembered keys (docs/e2e.md); it replaces baresip's dtls_srtp.
+MODULES="account;menu;opus;g711;libg722;auresamp;aufile;ausine;stdio;srtp"
+APP_MODULES="t48audio;t48ctrl;t48mwi;t48keepalive;t48timer;t48pq;t48e2e"
 
 LLVM_AR=$(command -v llvm-ar || command -v llvm-ar-21)
 LLVM_RANLIB=$(command -v llvm-ranlib || command -v llvm-ranlib-21)
@@ -66,7 +67,7 @@ fetch $G722.tar.gz https://github.com/sippy/libg722/archive/refs/tags/v1.2.8.tar
 fetch $OPUS.tar.gz https://downloads.xiph.org/releases/opus/$OPUS.tar.gz \
     6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
 fetch $OPENSSL.tar.gz https://github.com/openssl/openssl/releases/download/$OPENSSL/$OPENSSL.tar.gz \
-    aaf51a1fe064384f811daeaeb4ec4dce7340ec8bd893027eee676af31e83a04f
+    50c17baf54cb008f6ce42d50deb4b28050a1aad711636cabd4b241c7e90cc2fd
 
 cd "$OUT"
 P="$OUT/prefix"
@@ -113,18 +114,19 @@ OPUSHOST=; [ "$TARGET" = arm ] && OPUSHOST=--host=arm-linux-musleabi
 
 # OpenSSL, with what Buildroot always leaves out and what t48s_defconfig turns
 # off (the BR2_PACKAGE_LIBOPENSSL_ENABLE_* lines there): no old ciphers or
-# hashes, no SSLv3, PSK, QUIC, compression, engines or modules. Kept: TLS 1.2
-# and 1.3, DTLS (for DTLS-SRTP), AES, ChaCha20, X25519, RSA, ECDSA.
+# hashes, no PSK, QUIC, compression or modules (OpenSSL 4 has no SSLv3 or
+# engines at all). Kept: TLS 1.2 and 1.3, DTLS 1.2 and 1.3 (for DTLS-SRTP),
+# AES, ChaCha20, X25519, RSA, ECDSA, ML-KEM and ML-DSA.
 # linux-armv4 asks for -latomic, which the clang sysroot has no copy of; the
 # 32-bit atomics it uses are inline on ARMv6, so the flag is dropped.
 rm -rf src/$OPENSSL && tar -C src -xf "$DL/$OPENSSL.tar.gz"
 if [ "$TARGET" = arm ]; then OSSLT=linux-armv4; else OSSLT=linux-x86_64; fi
 (cd src/$OPENSSL && CC="$CC" AR=$LLVM_AR RANLIB=$LLVM_RANLIB ./Configure $OSSLT \
     --prefix="$P" --libdir=lib --openssldir=/etc/ssl threads no-shared no-dso \
-    no-docs no-tests no-apps no-engine no-dynamic-engine no-afalgeng no-fuzz-libfuzzer no-fuzz-afl \
+    no-docs no-tests no-apps no-fuzz-libfuzzer no-fuzz-afl \
     no-rc5 no-rc2 no-rc4 no-md2 no-md4 no-mdc2 no-blake2 no-idea no-seed no-des no-rmd160 \
-    no-whirlpool no-bf no-cast no-ssl no-ssl3 no-weak-ssl-ciphers no-psk no-comp no-argon2 \
-    no-cmp no-thread-pool no-default-thread-pool no-loadereng no-padlockeng no-module \
+    no-whirlpool no-bf no-cast no-weak-ssl-ciphers no-psk no-comp no-argon2 \
+    no-cmp no-thread-pool no-default-thread-pool no-module \
     no-quic no-siv no-sm2-precomp no-ssl-trace no-unit-test no-crypto-mdebug no-autoerrinit \
     -DOPENSSL_NO_ASYNC -Os >../openssl.log &&
     make -j"$JOBS" build_libs >>../openssl.log && make install_dev >>../openssl.log &&
@@ -144,7 +146,10 @@ cmake --install build-re >>build-re.log
 # baresip, with our modules from sip/modules
 rm -rf src/$BARESIP build-baresip && tar -C src -xf "$DL/$BARESIP.tar.gz"
 for p in "$HERE"/patches/baresip-*.patch; do [ -f "$p" ] && patch -s -d src/$BARESIP -p1 < "$p"; done
-cmake -S src/$BARESIP -B build-baresip $XCMAKE $COMMON $CRYPTO \
+# the PC's build carries t48e2e's test hooks (misbehaviour, short timers) for
+# sip/test/e2e-test.sh; the phone's never does
+E2ETEST=; [ "$TARGET" = host ] && E2ETEST=-DT48E2E_TEST=ON
+cmake -S src/$BARESIP -B build-baresip $XCMAKE $COMMON $CRYPTO $E2ETEST \
     -DSTATIC=ON -DMODULES="$MODULES" \
     -DAPP_MODULES_DIR="$HERE/modules" -DAPP_MODULES="$APP_MODULES" \
     -DLIBG722_INCLUDE_DIR="$P/include" -DLIBG722_LIBRARY="$P/lib/libg722.a" \

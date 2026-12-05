@@ -20,6 +20,9 @@
 #                     root certificates the owner added, one PEM file each,
 #                     trusted for SIP over TLS beside the image's own list
 #                     (issue #78).
+#   T48_SIP_E2E       default e2e beside the settings (/data/config/e2e):
+#                     the phone's identity key for end-to-end calls and the
+#                     keys of people whose code was confirmed (docs/e2e.md).
 #   BARESIP           default baresip
 set -e
 SETTINGS=${T48_SIP_SETTINGS:-/data/config/sip}
@@ -94,14 +97,15 @@ account() {
     [ -n "$user" ] || { echo "t48-sip: $f: user is missing" >&2; return 1; }
     [ -n "$domain" ] || { echo "t48-sip: $f: domain is missing" >&2; return 1; }
     case "$transport" in udp|tcp|tls) ;; *) echo "t48-sip: $f: transport must be udp, tcp or tls" >&2; return 1 ;; esac
-    # quantum-safe only (docs/sip.md#quantum-safe): TLS or nothing
-    # on or off, as the shell and the web setup page write it and read it
+    # quantum-safe only (docs/sip.md#quantum-safe, docs/e2e.md): TLS or
+    # nothing. on (to the server), e2e (end to end too), verified (and
+    # checked), or off, as the shell and the web setup page write it
     case "$pqonly" in
-        on) ;;
+        on|e2e|verified) ;;
         off|'') pqonly=off ;;
-        *) echo "t48-sip: $f: quantum_safe_only: on or off; using off" >&2; pqonly=off ;;
+        *) echo "t48-sip: $f: quantum_safe_only: off, on, e2e or verified; using off" >&2; pqonly=off ;;
     esac
-    if [ $pqonly = on ] && [ "$transport" != tls ]; then
+    if [ $pqonly != off ] && [ "$transport" != tls ]; then
         echo "t48-sip: $f: quantum-safe only needs transport tls; account not used" >&2
         return 1
     fi
@@ -195,13 +199,18 @@ account() {
     # (baresip's srtp); compulsory, RTP/SAVP, no call without SRTP
     # (srtp-mand); dtls, DTLS-SRTP (UDP/TLS/RTP/SAVPF)
     # quantum-safe only: SDES keys inside the TLS connection, Compulsory, and
-    # no audio until SRTP is up (srtp-pq, sip/patches/baresip-0003; DTLS-SRTP
-    # was turned away above: DTLS 1.2, a classic key exchange). Every request
-    # goes through the server over TLS, whatever a dialled address, a
-    # transfer or a 3xx names: t48pq checks that connection.
-    if [ $pqonly = on ]; then
-        line="$line;extra=t48pq"
-        srtp=pq
+    # no audio until SRTP is up (srtp-pq, sip/patches/baresip-0003). e2e and
+    # verified, each with the level before it: DTLS-SRTP end to end over DTLS
+    # 1.3 with ML-KEM (t48e2e, docs/e2e.md), and verified, the far end's code
+    # confirmed or its key remembered. Every request goes through the server
+    # over TLS, whatever a dialled address, a transfer or a 3xx names: t48pq
+    # checks that connection.
+    case "$pqonly" in
+        on) line="$line;extra=t48pq"; srtp=pq ;;
+        e2e) line="$line;extra=t48pq,e2e"; srtp=dtls ;;
+        verified) line="$line;extra=t48pq,e2e-verified"; srtp=dtls ;;
+    esac
+    if [ $pqonly != off ]; then
         [ -n "$proxy" ] || line="$line;outbound=\"sip:$domain;transport=tls\""
     fi
     case "$srtp" in
@@ -209,7 +218,8 @@ account() {
         optional) line="$line;mediaenc=srtp" ;;
         compulsory) line="$line;mediaenc=srtp-mand" ;;
         pq) line="$line;mediaenc=srtp-pq" ;;
-        dtls) line="$line;mediaenc=dtls_srtp" ;;
+        # rtcp-mux offered: one DTLS handshake rather than two (docs/e2e.md)
+        dtls) line="$line;mediaenc=t48e2e;rtcp_mux=yes" ;;
         *) echo "t48-sip: $f: srtp: off, optional, compulsory or dtls; using off" >&2 ;;
     esac
     # SDES puts the keys in the SDP: without TLS anyone on the path can read them
@@ -241,7 +251,11 @@ if [ -f "$RUN/pid" ]; then
 fi
 echo $$ > "$RUN/pid"
 
-grep -v -e '^t48ctrl_socket' -e '^filter_registrar' -e '^sip_cafile' "$CONFIG" > "$RUN/config"
+grep -v -e '^t48ctrl_socket' -e '^filter_registrar' -e '^sip_cafile' -e '^t48e2e_dir' "$CONFIG" > "$RUN/config"
+# t48e2e's test hooks are for sip/test/e2e-test.sh alone (T48_SIP_TEST): the
+# phone's baresip has none, and an owner's config may not ask for them
+[ -n "$T48_SIP_TEST" ] || sed -i -e '/^t48e2e_test_/d' -e '/^t48e2e_verify_seconds/d' \
+    -e '/^t48e2e_sas_seconds/d' "$RUN/config"
 printf 't48ctrl_socket\t\t%s\n' "$RUN/ctrl.sock" >> "$RUN/config"
 
 # SIP over TLS trusts the image's CA list (sip_capath in the config) and the
@@ -292,7 +306,7 @@ done
 
 # TLS and media encryption only when an account uses them: otherwise no TLS
 # port is opened (the one after sip_listen's), and the modules are not loaded,
-# which saves the memory OpenSSL takes for them (dtls_srtp makes a key and a
+# which saves the memory OpenSSL takes for them (t48e2e makes a key and a
 # certificate as it loads)
 if ! grep -q ';transport=tls' "$RUN/accounts"; then
     sed -i '/^sip_transports/s/,tls//' "$RUN/config"
@@ -304,6 +318,10 @@ else
     fi
 fi
 grep -q ';mediaenc=srtp' "$RUN/accounts" || sed -i '/^module[[:space:]]*srtp\.so/d' "$RUN/config"
-grep -q ';mediaenc=dtls_srtp' "$RUN/accounts" || sed -i '/^module[[:space:]]*dtls_srtp\.so/d' "$RUN/config"
+if grep -q ';mediaenc=t48e2e' "$RUN/accounts"; then
+    printf 't48e2e_dir\t\t%s\n' "${T48_SIP_E2E:-$(dirname "$SETTINGS")/e2e}" >> "$RUN/config"
+else
+    sed -i '/^module[[:space:]]*t48e2e\.so/d' "$RUN/config"
+fi
 
 exec "$BARESIP" -f "$RUN" "$@"

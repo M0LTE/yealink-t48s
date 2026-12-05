@@ -28,7 +28,8 @@ BR2_PACKAGE_LIBCURL_CURL=y
 BR2_PACKAGE_LIBCURL_MBEDTLS=y
 # OpenSSL for baresip alone (SIP over TLS, SRTP: issue #78), linked statically
 # into it. Only what TLS 1.2 and 1.3, DTLS and SRTP use: sip/build.sh builds
-# the same for the PC and the test.
+# the same for the PC and the test. Version 4.1, set by buildroot/build.sh,
+# for DTLS 1.3 (docs/e2e.md).
 BR2_PACKAGE_OPENSSL=y
 # BR2_PACKAGE_LIBOPENSSL_ENABLE_RC2 is not set
 # BR2_PACKAGE_LIBOPENSSL_ENABLE_RC4 is not set

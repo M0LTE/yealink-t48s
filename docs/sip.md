@@ -5,6 +5,7 @@ Issue [#25](https://github.com/M0LTE/yealink-t48s/issues/25). Design: [architect
 ## Summary
 
 - baresip 4.13.0 and libre 4.13.0 (both BSD-3-Clause, current releases) build as one static ARMv6 musl soft-float binary of **4.2 MB**, with only the modules we need. It was 1.3 MB before SIP over TLS and SRTP (#78), which in libre mean OpenSSL; the system image grew by 1.1 MB ([Sizes](#sizes-and-memory)).
+- **End-to-end calls**: DTLS-SRTP over DTLS 1.3 with the post-quantum X25519MLKEM768, a code both people read out, and remembered keys ([e2e.md](e2e.md)).
 - **SIP over TLS** with the server's certificate checked against the image's CA list and any root certificates the owner adds, **SRTP** per account (Off, Optional, Compulsory, DTLS-SRTP), and **Encrypted** on the call screen when the audio is SRTP ([SIP over TLS](#sip-over-tls), [SRTP](#srtp), [Certificates](#certificates)).
 - **Quantum-safe to the server**: TLS 1.3 with the post-quantum X25519MLKEM768, shown per account before a call and on the call screen, and **Quantum-safe only** per account, which refuses anything else ([Quantum-safe](#quantum-safe)).
 - Calls offer **Opus, G.722, G.711**, in that order. Opus runs wideband at the audio service's 16 kHz, with in-band FEC for lossy links. CPU on the phone is measured below ([Codecs](#codecs)).
@@ -20,7 +21,7 @@ Issue [#25](https://github.com/M0LTE/yealink-t48s/issues/25). Design: [architect
 | `menu` | the call commands (`dial`, `accept`, `hangup`, `reginfo`, ...) that t48ctrl runs |
 | `t48keepalive` | ours: NAT keepalives while an account is registered ([NAT keepalives](#nat-keepalives)) |
 | `t48pq` | ours: logs each TLS connection's key exchange, and holds a Quantum-safe only account to it ([Quantum-safe](#quantum-safe)) |
-| `srtp`, `dtls_srtp` | media encryption, per account: SDES-SRTP and DTLS-SRTP ([SRTP](#srtp)). Loaded only when an account uses them |
+| `srtp`, `t48e2e` | media encryption, per account: SDES-SRTP, and DTLS-SRTP with our own `t48e2e` in place of baresip's `dtls_srtp`: DTLS 1.3 with ML-KEM, a code to read out, remembered keys ([SRTP](#srtp), [e2e.md](e2e.md)). Loaded only when an account uses them |
 | `t48timer` | ours: session timers, RFC 4028 ([Interoperability](#interoperability)) |
 | `t48mwi` | ours: asks each account's server about waiting voicemail (RFC 3842) and passes the answer on as an event, for the message lamp. baresip's own `mwi` module is not built: it can spin for ever at start when an account registers before its start-up timer runs (seen against a server on the same machine), and it delays shutdown by half a second |
 | `opus`, `g711`, `libg722` | codecs: Opus, G.711 (PCMU, PCMA) and G.722 ([Codecs](#codecs)). Neither Opus nor G.722 is inside baresip: `opus` wraps [libopus](https://opus-codec.org) 1.6.1 (BSD-3-Clause), built fixed point; `libg722` wraps sippy's [libg722](https://github.com/sippy/libg722) (two C files, BSD-2-Clause and public domain) |
@@ -30,7 +31,7 @@ Issue [#25](https://github.com/M0LTE/yealink-t48s/issues/25). Design: [architect
 | `t48ctrl` | ours: JSON control for the shell, on a root-only Unix socket (see below) |
 | `stdio` | a console for trying things by hand |
 
-libre is built without BFCP, PCP, RTMP, zlib and backtraces. Its crypto library is **OpenSSL 3.6** (Apache-2.0): libre does SIP over TLS and SRTP only through OpenSSL, and needs a crypto library anyway (MD5 for digest login, SHA-1 and HMAC for STUN). Until #78 that was mbedTLS 3.6 for the hashes alone, with no TLS. OpenSSL is configured down to what TLS 1.2 and 1.3, DTLS and SRTP use: no SSLv3, old ciphers and hashes (DES, RC2, RC4, MD4, IDEA, SEED, Blowfish, CAST, Whirlpool, RIPEMD), PSK, QUIC, compression, engines or modules (the `BR2_PACKAGE_LIBOPENSSL_ENABLE_*` lines in [`t48s_defconfig`](../buildroot/configs/t48s_defconfig); `sip/build.sh` passes the same to its own OpenSSL build). Kept: AES (CBC, GCM), ChaCha20-Poly1305, X25519 and the NIST curves, RSA, ECDSA. curl keeps mbedTLS, which is smaller.
+libre is built without BFCP, PCP, RTMP, zlib and backtraces. Its crypto library is **OpenSSL 4.1** (Apache-2.0; 3.6 until DTLS 1.3 was needed, [e2e.md](e2e.md)): libre does SIP over TLS and SRTP only through OpenSSL, and needs a crypto library anyway (MD5 for digest login, SHA-1 and HMAC for STUN). Until #78 that was mbedTLS 3.6 for the hashes alone, with no TLS. OpenSSL is configured down to what TLS 1.2 and 1.3, DTLS and SRTP use: no old ciphers and hashes (DES, RC2, RC4, MD4, IDEA, SEED, Blowfish, CAST, Whirlpool, RIPEMD), PSK, QUIC, compression or modules (OpenSSL 4 has no SSLv3 or engines at all; the `BR2_PACKAGE_LIBOPENSSL_ENABLE_*` lines in [`t48s_defconfig`](../buildroot/configs/t48s_defconfig); `sip/build.sh` passes the same to its own OpenSSL build). Kept: AES (CBC, GCM), ChaCha20-Poly1305, X25519 and the NIST curves, RSA, ECDSA, ML-KEM and ML-DSA, DTLS 1.2 and 1.3. curl keeps mbedTLS, which is smaller.
 
 ### Sizes and memory
 
@@ -41,7 +42,15 @@ libre is built without BFCP, PCP, RTMP, zlib and backtraces. Its crypto library 
 | baresip, x86-64, for the PC tests | 1,456,312 bytes | 6,108,288 bytes |
 | `system.img` (squashfs, xz), which the phone holds in RAM | 2,981,888 bytes (main at 066c0f2) | 4,075,520 bytes |
 
-Of the 2.5 MB more in the binary, the SRTP modules are 10 KB and DTLS-SRTP 5 KB; the rest is OpenSSL. The system image slots are 20 MB, so space is no concern; the image costs its own size in RAM ([boot.md](boot.md)), 1.1 MB more.
+Of the 2.5 MB more in the binary, the SRTP modules are 10 KB and DTLS-SRTP 5 KB; the rest is OpenSSL. OpenSSL 4.1 and `t48e2e` (2026-12-05) add about 210 KB more, and about 120 KB of heap in a call ([e2e.md](e2e.md#cost)):
+
+| | OpenSSL 3.6, `dtls_srtp` | OpenSSL 4.1, `t48e2e` |
+|---|---|---|
+| baresip, ARM, `sip/build.sh` (clang) | 3,815,584 bytes | 4,029,780 bytes |
+| baresip in the image (Buildroot, GCC) | 4,187,112 bytes | 4,459,768 bytes |
+| `system.img` | 4,124,672 bytes | 4,218,880 bytes |
+| Resident, DTLS-SRTP account, idle (Cortex-A72) | 4.0 MB, 588 KB heap | 4.1 MB, 632 KB heap |
+| Resident, in a DTLS-SRTP call | 4.6 MB, 952 KB heap | 5.0 MB, 1068 KB heap | The system image slots are 20 MB, so space is no concern; the image costs its own size in RAM ([boot.md](boot.md)), 1.1 MB more.
 
 baresip's memory, measured running the ARM binary natively (32-bit, on a Cortex-A72 in AArch32), with one account and no call, 2026-11-26:
 
@@ -52,9 +61,9 @@ baresip's memory, measured running the ARM binary natively (32-bit, on a Cortex-
 | Now, TLS | 3.3 MB | 460 KB | 2.9 MB |
 | Now, UDP, DTLS-SRTP | 4.0 MB | 580 KB | 3.5 MB |
 
-So a phone with a TLS account uses about 3.5 MB more than before (1.1 MB image, 2.4 MB baresip), and about 3 MB with UDP alone. The program pages are page cache from the system image, which the kernel can drop and read again; the heap is what is really taken. That fits the T46S's 64 MB as well as the T48S's 128 MB. `t48-sip` leaves out the TLS transport and the SRTP modules when no account uses them, because `dtls_srtp` alone makes a key and a certificate as it loads (0.7 MB).
+So a phone with a TLS account uses about 3.5 MB more than before (1.1 MB image, 2.4 MB baresip), and about 3 MB with UDP alone. The program pages are page cache from the system image, which the kernel can drop and read again; the heap is what is really taken. That fits the T46S's 64 MB as well as the T48S's 128 MB. `t48-sip` leaves out the TLS transport and the SRTP modules when no account uses them, because `t48e2e` makes a P-256 key and certificate as it loads (and the identity key the first time, [e2e.md](e2e.md)). `t48e2e_dir` in baresip's config is the folder for those keys: `t48-sip` sets it to `e2e` beside the settings.
 
-Six patches ([`sip/patches`](../sip/patches)). libre reads an address flag (`IFA_FLAGS`) that arrived in Linux 3.14, and we build against our 3.6.11 kernel's headers, whose kernel never sends it. libre gives a REGISTER that could not be sent the same back-off as one that failed, and can send one at once on an existing registration; baresip uses that to register again without unregistering first ([below](#registration-back-off)). baresip gets four small hooks for `t48timer`: a call's setup message, its SIP session, a way to set its custom headers, and those headers on the 2xx that answers it. libre tells what key exchange a TLS connection or a message's connection used, tells a handler about each TLS connection once its handshake is done, and asks another about each message just before it is sent; baresip keeps the key exchange of each account's registration and each call's set-up, and its `srtp` gains `srtp-pq`, which sends no audio until SRTP is up ([Quantum-safe](#quantum-safe)).
+Seven patches ([`sip/patches`](../sip/patches)). libre reads an address flag (`IFA_FLAGS`) that arrived in Linux 3.14, and we build against our 3.6.11 kernel's headers, whose kernel never sends it. libre gives a REGISTER that could not be sent the same back-off as one that failed, and can send one at once on an existing registration; baresip uses that to register again without unregistering first ([below](#registration-back-off)). baresip gets four small hooks for `t48timer`: a call's setup message, its SIP session, a way to set its custom headers, and those headers on the 2xx that answers it. libre tells what key exchange a TLS connection or a message's connection used, tells a handler about each TLS connection once its handshake is done, and asks another about each message just before it is sent; baresip keeps the key exchange of each account's registration and each call's set-up, and its `srtp` gains `srtp-pq`, which sends no audio until SRTP is up ([Quantum-safe](#quantum-safe)). The seventh gives `t48e2e` a connection's OpenSSL object (for the exporter, the DTLS version and the key exchange group).
 
 ## Building
 
@@ -98,8 +107,8 @@ The rest are under Advanced on the account's page, on the phone and the web setu
 | DTMF | `dtmf`: `rfc2833`, `inband`, `info` | RFC 2833 | `;dtmfmode=rtpevent` or `info` |
 | Codecs | `codecs`: all four in the order offered, an off one with `-` in front: `g722,opus,-pcmu,pcma` | not set: Opus, G.722, PCMU, PCMA, all on | `;audio_codecs=` |
 | NAT keepalive | `keepalive`: `off` | on | `;keepalive=no` from us ([below](#nat-keepalives)) |
-| SRTP | `srtp`: `optional`, `compulsory`, `dtls` | off | `;mediaenc=srtp`, `srtp-mand` or `dtls_srtp` ([SRTP](#srtp)) |
-| Quantum-safe only | `quantum_safe_only`: `on` | off | `;extra=t48pq` and `;mediaenc=srtp-mand` ([Quantum-safe](#quantum-safe)) |
+| SRTP | `srtp`: `optional`, `compulsory`, `dtls` | off | `;mediaenc=srtp`, `srtp-mand` or `t48e2e` ([SRTP](#srtp)) |
+| Quantum-safe only | `quantum_safe_only`: `on`, `e2e`, `verified` | off | `on`: `;extra=t48pq` and `;mediaenc=srtp-pq`; `e2e`, `verified`: `;extra=t48pq,e2e` or `t48pq,e2e-verified` and `;mediaenc=t48e2e` ([Quantum-safe](#quantum-safe), [e2e.md](e2e.md#quantum-safe-only)) |
 
 A value `t48-sip` cannot use is logged and the default used; that includes a `register_seconds` other than 0 or 60 to 86400, which before #77 was passed to baresip as it was. A `codecs` that names only some leaves the others off; one with all off offers all.
 
@@ -200,12 +209,12 @@ Per account, under Advanced (phone and web setup), **off by default**: most prov
 | Off | (not set) | `RTP/AVP` | plain call | plain call (a Compulsory caller's call is refused, 488) |
 | Optional | `optional` | `RTP/AVP` with `a=crypto` keys (baresip `srtp`) | plain call | **SRTP** |
 | Compulsory | `compulsory` | `RTP/SAVP` with `a=crypto` (`srtp-mand`) | refused, 488, never rings | **SRTP** |
-| DTLS-SRTP | `dtls` | `UDP/TLS/RTP/SAVPF` with a fingerprint (`dtls_srtp`) | refused | **SRTP**, if the far end does DTLS-SRTP |
+| DTLS-SRTP | `dtls` | `UDP/TLS/RTP/SAVPF` with a fingerprint and the identity's (`t48e2e`), and rtcp-mux | refused | **SRTP**, if the far end does DTLS-SRTP; end to end with DTLS 1.3 and ML-KEM where it can ([e2e.md](e2e.md)) |
 
 - **Optional is opportunistic SRTP** as most phones and PBXs do it ([marrold.co.uk](https://www.marrold.co.uk/2021/03/opportunistic-srtp-support-in-voip.html)): an ordinary `RTP/AVP` offer that also carries keys. A far end that knows SRTP answers with its own keys and the call is encrypted; one that does not ignores them and the call is plain. Offered `RTP/SAVP`, as from a Compulsory caller, an Optional phone answers SRTP too. A strict far end that insists on `RTP/SAVP` refuses an Optional offer (488); for such a provider, choose Compulsory.
 - **Tried with a provider (2026-11-26):** TLS registration and calls worked; that provider refused Optional (488, Q.850 cause 88, after the far end answered) and worked with Compulsory, which showed Encrypted.
 - **Keys** (SDES, RFC 4568) travel in the SDP, so they are only as private as the signalling: use SRTP with TLS. `t48-sip` logs a warning for an account with Optional or Compulsory on UDP or TCP. The suite offered is AES_CM_128_HMAC_SHA1_80; baresip also takes _32 and AES-GCM.
-- **DTLS-SRTP** (RFC 5764) is there because it cost 5 KB, but few SIP providers use it (WebRTC does). It makes a key and certificate when it loads, so it is loaded only when an account uses it.
+- **DTLS-SRTP** (RFC 5764): few SIP providers use it (WebRTC does), but between two phones it is the end-to-end mode: DTLS 1.3 with X25519MLKEM768, ML-DSA identity certificates, a code to read out and remembered keys ([e2e.md](e2e.md)). DTLS 1.2 far ends get a plain DTLS-SRTP call as before. It is loaded only when an account uses it.
 - **On the screen:** when a call's audio is SRTP and its keys did not travel in clear (the account is on TLS, or uses DTLS-SRTP), the call screen shows **Encrypted**, a lamp and a word beside Speaker and Muted, on both models. SRTP with SDES over UDP or TCP shows nothing: anyone who saw the SIP could decrypt it. The shell learns it from baresip's `CALL_MENC` event, and from `"secure":true` in t48ctrl's catch-up events after a restart.
 - ZRTP is not built (#77: its library is unmaintained and adds about 1 MB).
 
@@ -421,6 +430,8 @@ Result on 2026-11-23, all passing (Opus rows 2026-11-25):
 | Quantum-safe only with UDP, TCP or DTLS-SRTP | the account is not used, and the log says why |
 
 `sip/test/tls-test.sh` passes unchanged with the same build. The shell's side runs on the simulator against a stand-in for baresip ([`03-quantum-safe.script`](../shell/tests/sip/03-quantum-safe.script), [`14-quantum-safe.script`](../shell/tests/small/14-quantum-safe.script) for the T46S): the account's line, Settings, the call's tags, the switch, a call refused, and a far-end transfer from a quantum-safe call to one that is neither, after which neither tag shows.
+
+`sip/test/e2e-test.sh` has the end-to-end calls: DTLS 1.3 with ML-KEM, the code, remembered keys, a server that puts someone in the middle, a DTLS 1.2 far end, and an older phone with baresip's own `dtls_srtp` ([e2e.md](e2e.md#tests)).
 
 `sip/test/phone-test.sh` has the shell's side ([`28-srtp.script`](../shell/tests/phone/28-srtp.script)): Optional over UDP to a far end that takes SRTP is SRTP but not shown as Encrypted (keys in clear), to one that does not makes a plain call, Compulsory to it fails, and DTLS-SRTP both ends shows Encrypted.
 

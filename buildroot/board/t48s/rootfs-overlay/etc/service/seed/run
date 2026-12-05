@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Save a random seed for the next boot once the phone has run a while, and
+# again every six hours (docs/e2e.md#randomness). rcS feeds the last one in
+# at boot; a seed saved this late carries what the pool gathered while the
+# phone ran, which the seed rcS saves at boot does not. "aged" beside it says
+# such a seed exists, and rcS then marks the pool seeded (/run/t48-seeded)
+# for Linux 3.6, which cannot say so itself. /data must be in flash.
+exec 2>&1 </dev/null
+grep -q '^ubi0:data /data ' /proc/mounts || exec sleep 86400
+up=$(cut -d. -f1 /proc/uptime)
+[ "$up" -ge 900 ] || exec sleep $((900 - up))
+if seedrng -d /data/seed >/dev/null 2>&1; then
+    : > /data/seed/aged
+    sync
+else
+    echo "seed: seedrng failed; the next boot is not marked seeded"
+fi
+exec sleep 21600

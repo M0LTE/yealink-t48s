@@ -75,9 +75,11 @@ opus_packet_loss	10
 opus_dtx		no
 
 # Media encryption, chosen per account (mediaenc, from the srtp setting):
-# SDES-SRTP keys in the SDP (srtp, srtp-mand) and DTLS-SRTP (issue #78)
+# SDES-SRTP keys in the SDP (srtp, srtp-mand, issue #78) and DTLS-SRTP, end
+# to end with DTLS 1.3 (t48e2e, docs/e2e.md). t48-sip sets t48e2e_dir, the
+# folder for the phone's identity key and the keys it remembers.
 module			srtp.so
-module			dtls_srtp.so
+module			t48e2e.so
 
 # Resampling between the 16 kHz device and 8 kHz G.711
 module			auresamp.so
