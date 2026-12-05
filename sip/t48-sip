@@ -194,19 +194,21 @@ account() {
     # a=crypto keys so it is SRTP when the far end takes them and RTP when not
     # (baresip's srtp); compulsory, RTP/SAVP, no call without SRTP
     # (srtp-mand); dtls, DTLS-SRTP (UDP/TLS/RTP/SAVPF)
-    # quantum-safe only: SDES keys inside the TLS connection, so Compulsory
-    # (DTLS-SRTP was turned away above: DTLS 1.2, a classic key exchange).
-    # Every request goes through the server over TLS, whatever a dialled
-    # address, a transfer or a 3xx names: t48pq checks that connection.
+    # quantum-safe only: SDES keys inside the TLS connection, Compulsory, and
+    # no audio until SRTP is up (srtp-pq, sip/patches/baresip-0003; DTLS-SRTP
+    # was turned away above: DTLS 1.2, a classic key exchange). Every request
+    # goes through the server over TLS, whatever a dialled address, a
+    # transfer or a 3xx names: t48pq checks that connection.
     if [ $pqonly = on ]; then
         line="$line;extra=t48pq"
-        srtp=compulsory
+        srtp=pq
         [ -n "$proxy" ] || line="$line;outbound=\"sip:$domain;transport=tls\""
     fi
     case "$srtp" in
         off|no|false|0|'') ;;
         optional) line="$line;mediaenc=srtp" ;;
         compulsory) line="$line;mediaenc=srtp-mand" ;;
+        pq) line="$line;mediaenc=srtp-pq" ;;
         dtls) line="$line;mediaenc=dtls_srtp" ;;
         *) echo "t48-sip: $f: srtp: off, optional, compulsory or dtls; using off" >&2 ;;
     esac

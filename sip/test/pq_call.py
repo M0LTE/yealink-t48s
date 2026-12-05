@@ -17,6 +17,10 @@
     pq_call.py nokey DIR CALLER
         CALLER dials uac (uac.py answering RTP/SAVP with no key): the call
         must not stay up
+    pq_call.py hold DIR A B
+        A calls B through a server with no Record-Route: A must be told
+        (t48pq,limited), its hold must not reach B straight, and the call
+        must end at A
     pq_call.py xfer DIR A B C TARGET
         A calls B, B answers, A transfers B to TARGET (C answers): B's new
         call must be up and quantum-safe
@@ -189,7 +193,34 @@ def xfer(d, a, b, c3, target):
     return 0 if ok else 1
 
 
+def hold(d, a, b):
+    """a (quantum-safe only) calls b through a server with no Record-Route:
+    a is told the call cannot be held; its hold must not reach b straight."""
+    A, B = Ctrl(a, f"{d}/{a}/run/ctrl.sock"), Ctrl(b, f"{d}/{b}/run/ctrl.sock")
+    A.events, B.events = [], []
+    A.cmd("dial", b, account=f"sip:{a}@sip.test")
+    if not B.wait_event("CALL_INCOMING", 10):
+        print(f"  {b} saw no call")
+        return 1
+    B.cmd("accept")
+    est = A.wait_event("CALL_ESTABLISHED", 8)
+    if not est:
+        print(f"  {a}: not established")
+        return 1
+    lim = module_event(A, ("limited",), 3)
+    A.cmd("hold", est.get("id"))
+    # the re-INVITE goes to the server over TLS (the account's outbound
+    # route), never straight to b: b is never put on hold
+    held = B.wait_event("CALL_HOLD", 3)
+    print(f"  {a}: {lim or 'not told'}; {b} {'was put on hold' if held else 'never put on hold'}")
+    A.cmd("hangup", est.get("id"))
+    closed = A.wait_event("CALL_CLOSED", 5)
+    return 0 if lim and not held and closed else 1
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "hold":
+        sys.exit(hold(sys.argv[2], sys.argv[3], sys.argv[4]))
     if sys.argv[1] == "reg":
         sys.exit(reg(*sys.argv[2:5]))
     if sys.argv[1] == "nokey":

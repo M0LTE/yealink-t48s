@@ -12,8 +12,13 @@
 #
 #   1. post-quantum server: registration and calls both ways are
 #      quantum-safe, also with the ARM binary under qemu-arm; a far-end
-#      transfer to an address over UDP still goes through the server, and is
-#      quantum-safe; an answer of RTP/SAVP with no key does not stay up
+#      transfer to an address over UDP still goes through the server (whose
+#      Record-Route carries it), and is quantum-safe; an answer or early
+#      media of RTP/SAVP with no key ends the call and no RTP reaches the far
+#      end; calls in with a good key, a short key, or over UDP; an offer in
+#      the call over UDP, in a call in to an alias (found by its Call-ID); a
+#      server with no Record-Route: told, and in-call requests still go only
+#      to the server over TLS
 #   2. classic server: mode off as before; quantum-safe only refused before
 #      any SIP is sent, a late client told why, a call out refused; and an
 #      account on a connection another account opened for another name is
@@ -62,7 +67,7 @@ for g in classic:x25519:secp256r1 p384:secp384r1 p256mlkem:SecP256r1MLKEM768; do
 done
 cd - >/dev/null
 
-kam_start() { # pq | classic | tls12 | p384 | p256mlkem
+kam_start() { # pq | classic | tls12 | p384 | p256mlkem, then kamailio.cfg defines (NO_RR)
     method=TLSv1.2+; [ "$1" = tls12 ] && method=TLSv1.2
     cat > $W/tls.cfg <<EOF
 [server:default]
@@ -77,7 +82,8 @@ verify_certificate = no
 require_certificate = no
 EOF
     conf=; [ -f $W/$1.cnf ] && conf=$W/$1.cnf
-    OPENSSL_CONF=$conf kamailio -f "$SIP/test/kamailio.cfg" -A WITH_TLS -A UAC_TRUSTED -DD -E -Y $W -w $W >$W/kamailio.log 2>&1 &
+    defs=; shift; for d in "$@"; do defs="$defs -A $d"; done
+    OPENSSL_CONF=$conf kamailio -f "$SIP/test/kamailio.cfg" -A WITH_TLS -A UAC_TRUSTED $defs -DD -E -Y $W -w $W >$W/kamailio.log 2>&1 &
     KAM=$!
     sleep 1
 }
@@ -129,6 +135,7 @@ settle() {
     done
 }
 pq_call() { PYTHONPATH="$SIP/test" python3 "$SIP/test/pq_call.py" "$@"; }
+uac() { PYTHONPATH="$SIP/test" python3 "$SIP/test/uac.py" "$@"; }
 seen() { grep -c "$2" $W/$1/log || true; }
 
 echo "== 1. post-quantum server"
@@ -174,11 +181,48 @@ stop
 echo "-- bob (quantum-safe only) calls a far end that answers RTP/SAVP with no key"
 instance bob "$HOST_BARESIP" 5093 440 tls compulsory on
 settle bob
-python3 "$SIP/test/uac.py" answer 5080 savp-nokey hold=6 > $W/uac.log 2>&1 &
+check "quantum-safe only: SRTP that sends nothing until it is up" 'grep -q ";mediaenc=srtp-pq" $W/bob/run/accounts'
+uac answer 5080 savp-nokey hold=6 > $W/uac.log 2>&1 &
 UAC=$!
 if pq_call nokey $W bob; then pass "an answer with no SRTP key does not stay up"; else fail "an answer with no SRTP key does not stay up"; fi
-kill $UAC 2>/dev/null || true; UAC=
+wait $UAC 2>/dev/null || true; UAC=
+grep -h "rtp in" $W/uac.log | sed 's/^/  uac: /'
+check "an answer with no key: t48pq ended it, and no RTP reached the far end" \
+    '[ "$(seen bob "refused: no usable SRTP key")" -ge 1 ] && grep -qx "rtp in 0" $W/uac.log'
+echo "-- bob (quantum-safe only) calls a far end whose early media (183) has no key"
+uac answer 5080 savp-nokey early183 hold=6 > $W/uac183.log 2>&1 &
+UAC=$!
+if pq_call nokey $W bob; then pass "early media with no key: the call is given up"; else fail "early media with no key: the call is given up"; fi
+wait $UAC 2>/dev/null || true; UAC=
+grep -h "rtp in\|CANCEL" $W/uac183.log | sed 's/^/  uac: /'
+check "early media with no key: no RTP reached the far end" 'grep -qx "rtp in 0" $W/uac183.log'
+echo "-- calls in to bob (quantum-safe only)"
+uac call sip:bob@127.0.0.1:5060 5080 crypto=good answer-after=$W/bob/run/ctrl.sock hold=2 > $W/uac-in.log 2>&1 || true
+check "a call in through the server with a good key: answered" 'grep -q "^got 200" $W/uac-in.log && grep -q "^bye 200" $W/uac-in.log'
+uac call sip:bob@127.0.0.1:5060 5080 crypto=badlen > $W/uac-bad.log 2>&1 || true
+check "a call in with a key of the wrong length: refused before it rings" \
+    'grep -q "^got 488" $W/uac-bad.log && [ "$(seen bob "incoming call from sip:uac@127.0.0.1:5080 refused: no usable SRTP key")" = 1 ]'
+uac call sip:bob@127.0.0.1:5093 5080 crypto=good > $W/uac-udp.log 2>&1 || true
+check "a call in straight to the phone over UDP: refused before it rings" \
+    'grep -q "^got 488" $W/uac-udp.log && [ "$(seen bob "incoming call from sip:uac@127.0.0.1:5080 refused: no TLS")" = 1 ]'
+echo "-- a call in whose To is an alias, not the account; the far end offers again in it, straight to the phone over UDP"
+uac call sip:bob@127.0.0.1:5060 5080 crypto=good to=sip:alias@sip.test answer-after=$W/bob/run/ctrl.sock \
+    refresh=reinvite refresh-to=127.0.0.1:5093 hold=6 > $W/uac-re.log 2>&1 || true
+grep "refresh\|BYE\|hung up" $W/uac-re.log | sed 's/^/  uac: /'
 grep -ho "t48pq: .*refused.*" $W/bob/log | sort -u | head -3 | sed 's/^/  log: /'
+check "an offer in the call over UDP: the call is found by its Call-ID, our keys are not sent, and the call ends" \
+    '[ "$(seen bob "response 200 to ? (127.0.0.1:5080) refused: UDP")" -ge 1 ] && grep -q "got BYE\|far end hung up" $W/uac-re.log'
+stop
+kam_stop
+
+echo "-- a server with no Record-Route: bob (quantum-safe only) calls alice"
+kam_start pq NO_RR
+instance bob "$HOST_BARESIP" 5093 440 tls compulsory on
+instance alice "$HOST_BARESIP" 5091 1000 udp compulsory off
+settle alice; settle bob
+if pq_call hold $W bob alice; then pass "no Record-Route: told, and the hold went only to the server, over TLS"; else fail "no Record-Route: told, and the hold went only to the server, over TLS"; fi
+grep -ho "t48pq: .*" $W/bob/log | grep -v "TLS to" | sort -u | head -3 | sed 's/^/  log: /'
+check "no Record-Route: nothing of the call went over UDP" '[ "$(seen bob "refused: UDP")" = 0 ]'
 stop
 kam_stop
 

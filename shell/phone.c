@@ -1012,7 +1012,8 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         changed();
         return;
     }
-    /* t48pq's refusals (docs/sip.md#quantum-safe): "t48pq,refused,x25519", "t48pq,call_refused,x25519" */
+    /* t48pq's refusals (docs/sip.md#quantum-safe): "t48pq,refused,x25519", "t48pq,call_refused,x25519",
+     * "t48pq,limited,no Record-Route" */
     if (!strcmp(type, "MODULE") && !strncmp(param, "t48pq,", 6)) {
         const char *what = param + 6, *data = strchr(what, ',');
         if (acct < 0) return;
@@ -1038,8 +1039,13 @@ void phone_sip_event(const char *type, const char *j, const char *e)
             char id[160] = "";
             t48_json_str(t48_json_get(j, e, "id"), e, id, sizeof id);
             if (P.c.acct == acct && ((!id[0] && !strncmp(what, "refused,", 8) && P.st == PH_OUTGOING && !P.c.answered && !P.c.id[0]) ||
-                                     (id[0] && !strcmp(id, P.c.id))))
+                                     (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "call_refused,", 13))))
                 P.c.pq_refused = 1;
+            /* the call cannot be held or transferred: its in-call requests would not be quantum-safe */
+            if (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "limited,", 8)) {
+                logmsg("phone: no hold or transfer on this call (%s)", data);
+                snprintf(P.note, sizeof P.note, "No hold or transfer");
+            }
         }
         update_lamps();
         changed();

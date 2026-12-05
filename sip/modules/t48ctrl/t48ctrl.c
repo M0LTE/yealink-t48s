@@ -88,9 +88,11 @@ static struct {
 	char path[108];
 } ctl = { .fd = -1 };
 
-/* why each account last failed to register, for clients that arrive later */
+/* why each account last failed to register, for clients that arrive later.
+ * Kept by the account's address, so an account that goes leaves nothing
+ * that a new one could be mistaken for; the accounts are at most 16 */
 static struct regwhy {
-	const struct ua *ua;
+	char aor[160];
 	char why[80];            /* REGISTER_FAIL's param */
 	char pq[64];             /* t48pq's refusal of its server, or "" */
 } regwhy[16];
@@ -98,18 +100,21 @@ static struct regwhy {
 
 static struct regwhy *regwhy_of(const struct ua *ua, bool add)
 {
+	const char *aor = account_aor(ua_account(ua));
 	struct regwhy *free_one = NULL;
 	size_t i;
 
+	if (!aor)
+		return NULL;
 	for (i = 0; i < RE_ARRAY_SIZE(regwhy); i++) {
-		if (regwhy[i].ua == ua)
+		if (!strcmp(regwhy[i].aor, aor))
 			return &regwhy[i];
-		if (!regwhy[i].ua && !free_one)
+		if (!regwhy[i].aor[0] && !free_one)
 			free_one = &regwhy[i];
 	}
 	if (add && free_one) {
 		memset(free_one, 0, sizeof(*free_one));
-		free_one->ua = ua;
+		str_ncpy(free_one->aor, aor, sizeof(free_one->aor));
 	}
 	return add ? free_one : NULL;
 }
@@ -239,7 +244,7 @@ static int add_call(struct odict *od, const struct call *call)
 	int err = odict_entry_add(od, "secure", ODICT_BOOL,
 				  stream_is_secure(audio_strm(call_audio(call))));
 
-	return err | add_tls(od, sip_msg_tls_group(call_setup_msg(call)));
+	return err | add_tls(od, call_tls_group(call));
 }
 
 
@@ -288,7 +293,7 @@ static bool sync_one(struct client *c, struct ua *ua, struct call *call,
 		err |= odict_entry_add(od, "secure", ODICT_BOOL,
 				       stream_is_secure(
 					       audio_strm(call_audio(call))));
-		err |= add_tls(od, sip_msg_tls_group(call_setup_msg(call)));
+		err |= add_tls(od, call_tls_group(call));
 	}
 	else {
 		const struct regwhy *w = regwhy_of(ua, false);

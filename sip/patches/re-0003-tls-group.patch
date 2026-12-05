@@ -1,4 +1,4 @@
-The TLS key exchange of each SIP connection, and a say on every request
+The TLS key exchange of each SIP connection, and a say on every message
 before it is sent, for quantum-safe calls, docs/sip.md#quantum-safe.
 
 tls_group_name gives a TLS connection's negotiated key exchange group by
@@ -7,11 +7,11 @@ same for the connection a SIP message came on. sip_set_tls_handler sets a
 handler told about each TLS connection once its handshake is done (the
 peer, the host name its certificate was checked against, the group); a
 non-zero return closes it. sip_set_send_handler sets a handler asked about
-each request just before it is sent, on any transport, over a new
-connection (when its handshake is done) or one already open, whoever
-opened it and for whatever name: the transport, the peer, the host name,
-the TLS group and the request. A non-zero return refuses the request and
-nothing of it is sent. Responses are not asked about.
+each message, request or response, just before it is sent, on any
+transport, over a new connection (when its handshake is done) or one
+already open, whoever opened it and for whatever name: the transport, the
+peer, the host name, the TLS group and the message. A non-zero return
+refuses the message and nothing of it is sent.
 
 SPDX-License-Identifier: BSD-3-Clause
 
@@ -87,16 +87,16 @@ diff --git a/src/sip/sip.c b/src/sip/sip.c
 +
 +
 +/**
-+ * Set a handler asked about each request just before it is sent, whatever
-+ * the transport and whether or not its connection is new (responses are
-+ * not asked about)
++ * Set a handler asked about each message (request or response) just before
++ * it is sent, whatever the transport and whether or not its connection is
++ * new
 + *
 + * @param sip    SIP stack instance
 + * @param sendh  Handler: the transport, the peer, the host name a TLS
 + *               connection's certificate was checked against (or NULL), its
 + *               key exchange group (NULL if none or not TLS), and the
-+ *               request. A non-zero return refuses the request with that
-+ *               error; nothing of it is sent.
++ *               message. A non-zero return refuses it with that error;
++ *               nothing of it is sent.
 + * @param arg    Handler argument
 + */
 +void sip_set_send_handler(struct sip *sip, sip_reqsend_h *sendh, void *arg)
@@ -137,19 +137,18 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  	uint32_t ka_interval;
  	bool established;
  
-@@ -100,6 +101,25 @@ struct sip_connqent {
+@@ -100,6 +101,24 @@ struct sip_connqent {
  static uint8_t crlfcrlf[4] = {0x0d, 0x0a, 0x0d, 0x0a};
  
  
-+/* the send handler's say on a request about to go (not a response) */
++/* the send handler's say on a message about to go */
 +static int send_check(const struct sip *sip, enum sip_transp tp,
 +		      const struct sa *dst, const char *host,
 +		      const struct tls_conn *sc, const struct mbuf *mb)
 +{
 +	const char *group = NULL;
 +
-+	if (!sip->sendh || mbuf_get_left(mb) < 8 ||
-+	    !memcmp(mbuf_buf(mb), "SIP/2.0 ", 8))
++	if (!sip->sendh || !mbuf_get_left(mb))
 +		return 0;
 +#ifdef USE_TLS
 +	group = sc ? tls_group_name(sc) : NULL;
@@ -163,7 +162,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  static void internal_transport_handler(int err, void *arg)
  {
  	(void)err;
-@@ -137,6 +157,7 @@ static void conn_destructor(void *arg)
+@@ -137,6 +156,7 @@ static void conn_destructor(void *arg)
  	mem_deref(conn->tc);
  	mem_deref(conn->mb);
  	mem_deref(conn->websock_conn);
@@ -171,7 +170,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  }
  
  
-@@ -640,6 +661,20 @@ static void tcp_estab_handler(void *arg)
+@@ -640,6 +660,20 @@ static void tcp_estab_handler(void *arg)
  	tcp_conn_local_get(conn->tc, &conn->laddr);
  #endif
  
@@ -192,7 +191,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  	conn->established = true;
  
  	le = list_head(&conn->ql);
-@@ -650,12 +685,17 @@ static void tcp_estab_handler(void *arg)
+@@ -650,12 +684,17 @@ static void tcp_estab_handler(void *arg)
  		bool qentp_set = qent->qentp ? true : false;
  		le = le->next;
  
@@ -215,7 +214,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			qent->transph(err, qent->arg);
  
-@@ -784,6 +824,13 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+@@ -784,6 +823,13 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
  		if (!conn->established)
  			goto enqueue;
  
@@ -229,7 +228,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		trace_send(sip,
  			   secure ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
  			   conn,
-@@ -873,6 +920,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+@@ -873,6 +919,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
  		}
  
  		err |= tls_set_verify_server(conn->sc, host);
@@ -238,7 +237,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			goto out;
  	}
-@@ -930,15 +979,19 @@ static void websock_estab_handler(void *arg)
+@@ -930,15 +978,19 @@ static void websock_estab_handler(void *arg)
  		bool qentp_set = qent->qentp ? true : false;
  		le = le->next;
  
@@ -266,7 +265,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			qent->transph(err, qent->arg);
  
-@@ -1035,6 +1088,10 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
+@@ -1035,6 +1087,10 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
  		if (!conn->established)
  			goto enqueue;
  
@@ -277,7 +276,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		trace_send(sip,
  			   secure ? SIP_TRANSP_WSS : SIP_TRANSP_WS,
  			   conn,
-@@ -1604,6 +1661,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1604,6 +1660,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  			sock = transp->sock;
  		}
  
@@ -288,7 +287,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		trace_send(sip, tp, sock, &dsttmp, mb);
  
  		err = udp_send(sock, &dsttmp, mb);
-@@ -1623,6 +1684,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1623,6 +1683,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  					return err;
  			}
  
@@ -300,7 +299,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  			trace_send(sip, tp, conn, &dsttmp, mb);
  
  			err = tcp_send(conn->tc, mb);
-@@ -1650,6 +1716,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1650,6 +1715,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  		conn = sock;
  		if (conn && conn->websock_conn) {
  
@@ -311,7 +310,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  			trace_send(sip, tp, conn, &dsttmp, mb);
  
  			err = websock_send(conn->websock_conn, WEBSOCK_BIN,
-@@ -2011,6 +2081,28 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
+@@ -2011,6 +2080,28 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
  }
  
  
