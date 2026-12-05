@@ -73,7 +73,7 @@ enum keystate { KEY_NONE, KEY_NEW, KEY_SAME, KEY_CHANGED, KEY_CLASSIC };
 
 /* misbehaviour, for sip/test/e2e-test.sh only: t48e2e_test_attack */
 enum attack { ATT_NONE, ATT_WITHHOLD, ATT_RECOMMIT, ATT_RTCPCERT,
-	      ATT_REHANDSHAKE, ATT_SHOWP256, ATT_NOSEED };
+	      ATT_REHANDSHAKE, ATT_SHOWP256, ATT_NOSEED, ATT_PASSIVE };
 
 struct menc_sess {
 	struct sdp_session *sdp;
@@ -98,6 +98,9 @@ struct comp {
 	struct sa early_src[EARLY_MAX];
 	unsigned n_early;
 	size_t early_bytes;
+	unsigned early_over;          /* not held: past the limits */
+	struct sa raddr;              /* the answer's address for it */
+	bool stray_told;
 	uint32_t hello_seqs;          /* ClientHello message_seqs seen */
 	unsigned hello_resends;       /* the same ClientHello again */
 };
@@ -609,21 +612,31 @@ static void hello_count(struct comp *comp, const struct mbuf *mb)
 }
 
 
+static bool is_dtls(const struct mbuf *mb)
+{
+	return mbuf_get_left(mb) && mbuf_buf(mb)[0] >= 20 &&
+		mbuf_buf(mb)[0] <= 63;
+}
+
+
 /* The offerer learns its DTLS role only from the answer, and the answerer,
    the client, sends its ClientHello as it answers: over the media path,
    which is faster than the answer's over the SIP server. So DTLS that comes
    before the answer is held, not dropped, and handed to the DTLS socket
-   once the answer is in; otherwise the handshake waits a second for the
-   ClientHello to be sent again. Nothing is read from it until then: its
-   certificate, fingerprint and every other check are as for any other. */
+   once the answer is in, if it came from the address the answer names;
+   otherwise the handshake waits a second for the ClientHello to be sent
+   again. Only its first byte is looked at until then: its certificate,
+   fingerprint and every other check are as for any other. */
 static void early_hold(struct comp *comp, const struct sa *src,
 		       const struct mbuf *mb)
 {
 	size_t n = mbuf_get_left(mb);
 	struct mbuf *c;
 
-	if (comp->n_early >= EARLY_MAX || comp->early_bytes + n > EARLY_BYTES)
-		return;                 /* dropped, as before */
+	if (comp->n_early >= EARLY_MAX || comp->early_bytes + n > EARLY_BYTES) {
+		++comp->early_over;     /* dropped, as before */
+		return;
+	}
 	c = mbuf_alloc(n);
 	if (!c)
 		return;
@@ -648,27 +661,42 @@ static void early_drop(struct comp *comp)
 }
 
 
-/* the answer is in and the DTLS socket listens: what came before, in the
-   order it came, to the DTLS socket (the helpers after this guard). Only
-   to a DTLS server: a client takes no ClientHello */
+/* the answer is in and the DTLS socket listens: what came before from the
+   answer's address, in the order it came, to the DTLS socket (the helpers
+   after this guard). Only to a DTLS server: a client takes no ClientHello.
+   A far end behind NAT that sends from another address gets the resend */
 static void early_replay(struct comp *comp)
 {
-	unsigned i, n = comp->n_early;
+	unsigned i, n = comp->n_early, taken = 0, other = 0;
 	struct mbuf *v[EARLY_MAX];
 	struct sa srcv[EARLY_MAX];
 
-	if (!n)
+	if (!n && !comp->early_over)
 		return;
 	memcpy(v, comp->early, sizeof(v));
 	memcpy(srcv, comp->early_src, sizeof(srcv));
 	comp->n_early = 0;
 	comp->early_bytes = 0;
 	for (i = 0; i < n; i++) {
-		if (comp->dtls_sock && !comp->m->active && !comp->m->failed)
+		if (comp->m->active || comp->m->failed || !comp->dtls_sock)
+			;
+		else if (!sa_cmp(&srcv[i], &comp->raddr, SA_ALL))
+			++other;
+		else {
+			hello_count(comp, v[i]);
 			udp_recv_helper(comp->app_sock, &srcv[i], v[i],
 					comp->uh_srtp);
+			++taken;
+		}
 		mem_deref(v[i]);
 	}
+	if (comp->m->active)
+		info("t48e2e: early DTLS: %u dropped, this side is the DTLS"
+		     " client\n", n);
+	else
+		info("t48e2e: early DTLS: %u taken, %u from elsewhere dropped,"
+		     " %u over the limit dropped\n", taken, other,
+		     comp->early_over);
 }
 
 
@@ -677,11 +705,23 @@ static bool srtp_recv(struct sa *src, struct mbuf *mb, void *arg)
 	struct comp *comp = arg;
 	int err;
 
-	hello_count(comp, mb);
-	if (!comp->m->started && !comp->m->failed && mbuf_get_left(mb) &&
-	    mbuf_buf(mb)[0] >= 20 && mbuf_buf(mb)[0] <= 63) {
-		early_hold(comp, src, mb);
-		return true;
+	if (is_dtls(mb) && !comp->m->failed) {
+		if (!comp->m->started) {
+			early_hold(comp, src, mb);
+			return true;
+		}
+		/* until keyed, DTLS only from the address in the answer: a
+		   stranger's ClientHello would take the one connection */
+		if (!comp->negotiated && sa_isset(&comp->raddr, SA_ALL) &&
+		    !sa_cmp(src, &comp->raddr, SA_ALL)) {
+			if (!comp->stray_told)
+				info("t48e2e: DTLS from %J, not the answer's"
+				     " address %J: dropped\n", src,
+				     &comp->raddr);
+			comp->stray_told = true;
+			return true;
+		}
+		hello_count(comp, mb);
 	}
 	if (!is_rtp_or_rtcp(mb))
 		return false;
@@ -1130,7 +1170,9 @@ static int session_alloc(struct menc_sess **sessp, struct sdp_session *sdp,
 	   anyone; and the identity's in an attribute of our own, which tells
 	   a phone like this one to use it */
 	err  = sdp_session_set_lattr(sdp, true, "setup",
-				     offerer ? "actpass" : "active");
+				     offerer ? "actpass" :
+				     e2e.attack == ATT_PASSIVE ? "passive" :
+				     "active");
 	err |= sdp_session_set_lattr(sdp, true, "fingerprint", "SHA-256 %H",
 				     print_fp, e2e.fp_ec);
 	if (e2e.tls_pq)
@@ -1250,6 +1292,11 @@ static int media_alloc(struct menc_media **mp, struct menc_sess *sess,
 			return err;
 	}
 	m->mux = rtpsock == rtcpsock || !rtcpsock;
+	/* where the far end's media comes from, once its SDP is in */
+	if (raddr_rtp)
+		m->compv[0].raddr = *raddr_rtp;
+	if (m->mux ? raddr_rtp != NULL : raddr_rtcp != NULL)
+		m->compv[1].raddr = m->mux ? *raddr_rtp : *raddr_rtcp;
 	setup = sdp_media_session_rattr(m->sdpm, m->sess->sdp, "setup");
 	if (!setup || m->started || !sdp_media_has_media(m->sdpm))
 		return 0;
@@ -1271,6 +1318,8 @@ static int media_alloc(struct menc_media **mp, struct menc_sess *sess,
 	/* the answer's setup, or the offer's: we are the DTLS client unless
 	   the far end said it is */
 	m->active = str_casecmp(setup, "active") != 0;
+	if (e2e.attack == ATT_PASSIVE && !str_casecmp(setup, "actpass"))
+		m->active = false;      /* the test: answer as the server */
 	info("t48e2e: %s: DTLS %s%s\n", sdp_media_name(m->sdpm),
 	     m->active ? "client" : "server",
 	     m->ours ? ", ML-DSA identity" : "");
@@ -1446,7 +1495,8 @@ static int module_init(void)
 		!strcmp(attack, "rtcpcert") ? ATT_RTCPCERT :
 		!strcmp(attack, "rehandshake") ? ATT_REHANDSHAKE :
 		!strcmp(attack, "showp256") ? ATT_SHOWP256 :
-		!strcmp(attack, "noseed") ? ATT_NOSEED : ATT_NONE;
+		!strcmp(attack, "noseed") ? ATT_NOSEED :
+		!strcmp(attack, "passive") ? ATT_PASSIVE : ATT_NONE;
 	if (e2e.attack)
 		warning("t48e2e: test: misbehaving as '%s'\n", attack);
 #else

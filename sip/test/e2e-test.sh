@@ -36,7 +36,9 @@
 #      only RTCP's finishes: nothing flows; no rtcp-mux; and attackers, by
 #      t48e2e_test_attack: a different certificate on RTCP, a fingerprint
 #      not in the SDP, a nonce withheld, a commitment changed, a second
-#      DTLS connection; and an identity key that cannot be read
+#      DTLS connection; DTLS from a stranger before the answer, too much
+#      of it, and held by a DTLS client; and an identity key that cannot
+#      be read
 #
 #   sip/test/e2e-test.sh        in the sip/Dockerfile container, after
 #                               sip/build.sh and TARGET=host sip/build.sh.
@@ -305,6 +307,17 @@ BOB_CFG='t48e2e_test_attack\trehandshake'
 call rehandshake "srtp=dtls" "srtp=dtls" e2e same-code stays tones "once=audio RTP: SRTP"
 grep -q "test: a second DTLS connection" $W/rehandshake-bob.log && pass "bob tried a second connection" ||
     fail "bob tried a second connection"
+BOB_CFG=
+# DTLS before the answer from a stranger, who sprays every port of alice's
+# range from another address: dropped, and bob's own ClientHello still
+# taken at once; more than 8 datagrams, or 16 KB, are not held (bob's
+# ClientHello then waits for its resend); and alice as the DTLS client
+# (bob answers passive) drops what she held
+call early-stray "srtp=dtls" "srtp=dtls" e2e tones spray=1,100 first-hello early=1+,1,0
+call early-full "srtp=dtls" "srtp=dtls" e2e tones spray=9,100 early=0,8,2+
+call early-bytes "srtp=dtls" "srtp=dtls" e2e tones spray=3,6000 first-hello early=1+,2,1
+BOB_CFG='t48e2e_test_attack\tpassive'
+call early-client "srtp=dtls" "srtp=dtls" e2e tones spray=2,100 early-client=2
 BOB_CFG=
 # a far end that names its ML-DSA identity and shows the P-256 certificate
 BOB_CFG='t48e2e_test_attack\tshowp256'

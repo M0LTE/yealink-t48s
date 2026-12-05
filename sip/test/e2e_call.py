@@ -31,14 +31,22 @@ of which must hold:
     no-secure       neither side reports the audio secure
     sink-quiet      udpsink.py saw no RTP or RTCP at all
     tones           each side hears the other's tone
-    first-hello     alice, the DTLS server, answered bob's first ClientHello:
-                    the handshake did not wait for bob to send it again
+    first-hello     alice, the DTLS server, held bob's ClientHello, which came
+                    before the answer, and answered it: the handshake did not
+                    wait for bob to send it again
+    spray=N,SIZE    before bob answers, a stranger sends N datagrams of SIZE
+                    bytes that look like a ClientHello to each of alice's RTP
+                    ports (30100 to 30199), from another address
+    early=T,E,O     alice's log of what she held before the answer: T taken,
+                    E from elsewhere dropped, O over the limit dropped; each
+                    a number, or N+ for at least N
+    early-client=N  alice, the DTLS client, dropped the N datagrams she held
     timing          print how long after the answer each side's audio was
                     secure (not checked)
     sync            a catch-up (t48ctrl's sync) gives alice's call's level and code
     mitm            mallory answers alice and calls bob as alice
 Exit 0 when every check held."""
-import base64, hashlib, json, re, sys, time
+import base64, hashlib, json, re, socket, sys, time
 from ctrl import Ctrl, tone_hz
 
 
@@ -173,6 +181,20 @@ def main():
         print("  bob saw no incoming call")
         return 1
     print(f"  bob: call from {bob.has('CALL_INCOMING').get('peeruri')}")
+    if "spray" in arg:
+        n, size = (int(x) for x in arg["spray"].split(","))
+        # record header (content type 22, DTLS 1.2, epoch 0), then a
+        # handshake header: ClientHello, message_seq 0, offset 0
+        body = bytes([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        rec = bytes([22, 0xfe, 0xfd] + [0] * 8) + (size - 13).to_bytes(2, "big") + body
+        rec += bytes(size - len(rec))
+        st = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        st.bind(("127.0.0.1", 0))
+        for _ in range(n):
+            for port in range(30100, 30200):
+                st.sendto(rec, ("127.0.0.1", port))
+        print(f"  stranger: {n} of {size} bytes to each of alice's ports from {st.getsockname()[1]}")
+        time.sleep(0.3)
     bob.cmd("accept")
     t_accept = time.time()
     if "timing" in flags:
@@ -311,9 +333,22 @@ def main():
         check(not alice.has("CALL_CLOSED") and not bob.has("CALL_CLOSED"), "the call stays up")
     if "tones" in flags:
         time.sleep(3)
+    alog = open(f"{w}/alice/log", errors="replace").read()
+    early = re.findall(r"early DTLS: (\d+) taken, (\d+) from elsewhere dropped, (\d+) over the limit", alog)
     if "first-hello" in flags:
-        n = re.findall(r", (\d+) ClientHello resends", open(f"{w}/alice/log", errors="replace").read())
+        n = re.findall(r", (\d+) ClientHello resends", alog)
+        check("before the answer: held" in alog and early and int(early[0][0]) >= 1,
+              f"alice held DTLS from before the answer and took it ({early})")
         check(n and all(x == "0" for x in n), f"alice answered bob's first ClientHello (resends: {n})")
+    if "early" in arg:
+        def fits(want, got):
+            return int(got) >= int(want[:-1]) if want.endswith("+") else int(got) == int(want)
+        want = arg["early"].split(",")
+        check(early and all(fits(a, b) for a, b in zip(want, early[0])),
+              f"alice's early DTLS: taken, elsewhere, over {early} (want {want})")
+    if "early-client" in arg:
+        m = re.findall(r"early DTLS: (\d+) dropped, this side is the DTLS client", alog)
+        check(m == [arg["early-client"]], f"alice, the client, dropped what she held ({m})")
     if "logged" in arg:
         check(logged(arg["logged"]), f"alice's log says {arg['logged']}")
     if "once" in arg:
