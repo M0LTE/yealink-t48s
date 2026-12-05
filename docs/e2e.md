@@ -23,6 +23,7 @@ An account with `srtp=dtls` uses the `t48e2e` module for its media, in place of 
 - **No renegotiation** (`SSL_OP_NO_RENEGOTIATION`), and a connection that is not post-quantum under a post-quantum RTP connection (RTCP without rtcp-mux) makes the whole call classic, not end to end.
 - **Modules.** `t48-sip` puts into baresip's config each module an account needs (`srtp.so`, `t48e2e.so`, `t48pq.so`), and turns an older config's `dtls_srtp.so` into `t48e2e.so`, so an owner's config kept from before (`/data/local/sip/config`) cannot leave an end-to-end account on plain RTP. t48pq also counts an account as end to end only while `t48e2e` is loaded, and checks that its audio is secure 15 s after the answer.
 - **Fail closed.** From the moment the media exists, nothing that looks like RTP or RTCP leaves or is played on its sockets until that socket's keys are in. The audio counts as secure only once its RTP connection, and RTCP's when it has its own, has passed every check; RTCP finishing first changes nothing. In an `e2e` account every connection, RTCP's too, must be post-quantum.
+- **DTLS before the answer.** The calling phone learns its DTLS role only from the answer, and the answering phone, the DTLS client, sends its ClientHello as it answers, over the media path, which usually beats the answer through the server. That DTLS is held (8 datagrams, 16 KB at most) and handed to the DTLS server once the answer is in. Nothing in it is read before then, so the certificate shown and every check are as for any other connection. Before this, the first ClientHello was dropped and the audio started a second late, while OpenSSL waited to send it again.
 - **DTLS 1.2 far ends** get a plain DTLS-SRTP call, as before, unless the account is Quantum-safe only (below).
 - **No identity key, no call.** If `identity.pem` is there but cannot be read, every call on a DTLS-SRTP account is refused, never made in plain RTP: the log says `identity key /data/config/e2e/identity.pem unusable; move it away to make a new one`.
 - **Randomness.** The identity key is made the first time a DTLS-SRTP account starts or calls with the random number generator seeded, and each code's nonce needs the same. Linux 3.17 and later say when it is (getrandom). Linux 3.6, the fallback kernel, cannot, and its pool gathers little at boot. So the `seed` service saves a seed with `seedrng` once the phone has been up 15 minutes, and every six hours, leaves `/data/seed/aged` and writes `/run/t48-seeded`, which is what counts as seeded there; at the next boot `rcS` feeds the seed in and, only if `seedrng` succeeded and such a seed exists, writes `/run/t48-seeded` at once. The phone is switched off by pulling the power, so there is no seed saved at shutdown. Until it is seeded, an account held to end to end takes no call, in or out (the log: `call refused: random seed not saved yet`; the screen: **Not ready: random seed not saved yet**), and other DTLS-SRTP accounts make no identity, show the P-256 certificate only, show no code, and count as classic, not end to end.
@@ -159,6 +160,7 @@ This is ZRTP's design (RFC 6189) moved onto DTLS: its hash commitment, which sto
 | Alice `verified`, a first call never confirmed (deadline 3 s in the test) | ended 3 s after the answer, `not verified` |
 | Alice `verified`, a remembered key | verified at once; the call stays up |
 | Alice as the ARM binary under qemu-arm | end to end, the same code, tones |
+| Bob's ClientHello, sent as he answers and before alice has the answer: alice's count of ClientHellos sent again (`first-hello`, first call, the next, ARM, and both older phones) | none: held and answered at once. Before the fix, one every call, and the audio a second late |
 | Bob an older phone: main's baresip on OpenSSL 3.6 with baresip's `dtls_srtp` | DTLS 1.2 SRTP call, tones both ways; refused by `e2e` |
 | The same built on OpenSSL 4.1 | DTLS 1.3 with X25519MLKEM768, shown the P-256 certificate, tones; no code, and confirm refused |
 | Bob's RTP DTLS sent to the black hole, only RTCP's finishes | no side reports the audio secure; the black hole got bob's DTLS and no RTP or RTCP at all. The same test on the code before this check let 295 RTP packets through |
@@ -186,11 +188,22 @@ This is ZRTP's design (RFC 6189) moved onto DTLS: its hash commitment, which sto
 | A call in from the PC, answered on the phone | DTLS 1.3, X25519MLKEM768, ML-DSA-65 certificates both ways; the same code on both (`nf8n`); End to end, not verified, the code and Confirm on the screen; audio both ways |
 | Confirm on the phone's screen, and on the PC | End to end, verified; each remembered the other's ML-DSA key |
 | A second call | verified at once by the remembered key, on both |
-| The handshake, the phone as DTLS client | 65 to 71 ms from the PC's view, which is the phone's share (ML-KEM, ML-DSA verify and sign); the first ClientHello was lost as described below, so the audio started about a second after the answer |
+| The handshake, the phone as DTLS client | 65 to 71 ms from the PC's view, which is the phone's share (ML-KEM, ML-DSA verify and sign); the first ClientHello was lost, so the audio started about a second after the answer (fixed since: below) |
 
 ![On the T48S: the code and Confirm](img/e2e-on-phone-code.png) ![The next call, verified by the remembered key](img/e2e-on-phone-verified.png)
 
 The phone was put back as it was afterwards.
+
+**Time from the answer to secure audio (2026-12-05)**, before and after DTLS before the answer was held. Each side is timed from its own answer: the PC's 200 OK sent or received, the phone's from its control socket. Three calls each way, the far end the PC as above; the phone ran the branch's ARM baresip in place of its own.
+
+| | Before | After |
+|---|---|---|
+| The PC calls, the phone answers (the PC is the DTLS server) | PC 1050 to 1070 ms, phone 1150 to 1300 ms | PC 160 to 240 ms, phone 250 to 350 ms |
+| The phone calls, the PC answers (the phone is the DTLS server) | PC 1070 to 1110 ms, phone 1080 to 1120 ms | PC 80 to 90 ms, phone 42 to 43 ms |
+| `e2e-test.sh`, on loopback, PC build both sides | 1000 ms | 3 to 6 ms |
+| The same, alice the ARM binary under qemu-arm | 1040 to 1090 ms | 50 to 75 ms |
+
+When the phone answers, its own handshake takes 220 to 320 ms rather than the 70 to 80 ms it takes when it calls: the answer is also when its screen and audio start, on the same processor.
 
 ## Cost
 
@@ -208,10 +221,9 @@ So OpenSSL 4.1 adds about 200 to 270 KB to the binary and 94 KB to the image, bo
 | Before | 4.0 MB | 588 KB | 4.6 MB | 952 KB |
 | Now (DTLS 1.3, X25519MLKEM768, ML-DSA-65) | 4.1 MB | 632 KB | 5.0 MB | 1068 KB |
 
-About 120 KB more heap in a call. The handshake took 16 ms on a Cortex-A72 and about 70 ms on the T48S's ARM11 (above); qemu-arm is no guide. A call's audio waits for the handshake. The first ClientHello is often lost because the answering phone sends it before the calling phone has the answer, so the handshake usually takes about one second longer, as with baresip's own DTLS-SRTP. With rtcp-mux, now offered, there is one handshake a call; without it, two.
+About 120 KB more heap in a call. The handshake took 16 ms on a Cortex-A72 and about 70 ms on the T48S's ARM11 (above); qemu-arm is no guide. A call's audio waits for the handshake, which starts at the answer (DTLS before the answer, above). With rtcp-mux, now offered, there is one handshake a call; without it, two.
 
 ## What's next
 
 1. On the phone and the web setup page: the phone's own identity fingerprint, and the remembered keys, each with Forget.
-2. Perhaps: start the calling phone's DTLS listener with the offer, to save the lost first second.
-3. Perhaps: a call with Firefox, which does DTLS 1.3 with ML-KEM but not the code, so it would show as end to end, not verified. It needs SIP over WebSocket on the test server.
+2. Perhaps: a call with Firefox, which does DTLS 1.3 with ML-KEM but not the code, so it would show as end to end, not verified. It needs SIP over WebSocket on the test server.
