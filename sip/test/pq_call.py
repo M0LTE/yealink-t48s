@@ -19,8 +19,8 @@
         must not stay up
     pq_call.py hold DIR A B
         A calls B through a server with no Record-Route: A must be told
-        (t48pq,limited), its hold must not reach B straight, and the call
-        must end at A
+        (t48pq,limited), its hold must not reach B, and the call must end
+        at A
     pq_call.py xfer DIR A B C TARGET
         A calls B, B answers, A transfers B to TARGET (C answers): B's new
         call must be up and quantum-safe
@@ -209,8 +209,8 @@ def hold(d, a, b):
         return 1
     lim = module_event(A, ("limited",), 3)
     A.cmd("hold", est.get("id"))
-    # the re-INVITE goes to the server over TLS (the account's outbound
-    # route), never straight to b: b is never put on hold
+    # the re-INVITE goes straight to b's Contact on the call's transport,
+    # TLS, where b takes none: b is never put on hold
     held = B.wait_event("CALL_HOLD", 3)
     print(f"  {a}: {lim or 'not told'}; {b} {'was put on hold' if held else 'never put on hold'}")
     A.cmd("hangup", est.get("id"))

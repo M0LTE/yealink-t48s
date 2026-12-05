@@ -6,7 +6,8 @@ Each registration keeps the key exchange group of the TLS connection its
 last 2xx came on (sip_msg_tls_group, sip/patches/re-0003), dropped when it
 fails; ua_tls_group gives it for a working registration of the account.
 Each call keeps the group of the connection it was set up over (the
-INVITE in, the 2xx to ours) as it was then: call_tls_group.
+INVITE in, the 2xx to ours) as it was then: call_tls_group, and
+call_set_tls_group when its keys have since gone over another.
 
 The srtp module gets a fourth mode, srtp-pq: srtp-mand (RTP/SAVP) with
 wait_secure, so no audio is sent before SRTP is up. srtp-mand sends plain
@@ -19,15 +20,16 @@ SPDX-License-Identifier: BSD-3-Clause
 diff --git a/include/baresip.h b/include/baresip.h
 --- a/include/baresip.h
 +++ b/include/baresip.h
-@@ -289,6 +289,7 @@ struct call  *call_find_id_pl(const struct list *calls, const struct pl *id);
+@@ -289,6 +289,8 @@ struct call  *call_find_id_pl(const struct list *calls, const struct pl *id);
  void call_set_current(struct list *calls, struct call *call);
  const struct list *call_get_custom_hdrs(const struct call *call);
  const struct sip_msg *call_setup_msg(const struct call *call);
 +const char *call_tls_group(const struct call *call);
++void call_set_tls_group(struct call *call, const char *group);
  struct sipsess *call_sipsess(const struct call *call);
  void call_set_custom_hdrs(struct call *call, const struct list *hdrs);
  void call_set_media_direction(struct call *call, enum sdp_dir a,
-@@ -994,6 +995,7 @@ int  ua_fallback(struct ua *ua);
+@@ -994,6 +996,7 @@ int  ua_fallback(struct ua *ua);
  void ua_unregister(struct ua *ua);
  void ua_stop_register(struct ua *ua);
  bool ua_isregistered(const struct ua *ua);
@@ -85,7 +87,7 @@ diff --git a/src/call.c b/src/call.c
  	bool progr_queued;        /**< True if a progress response is queued*/
  	struct mnat_sess *mnats;  /**< Media NAT session                    */
  	bool mnat_wait;           /**< Waiting for MNAT to establish        */
-@@ -1041,6 +1042,20 @@ const struct list *call_get_custom_hdrs(const struct call *call)
+@@ -1041,6 +1042,35 @@ const struct list *call_get_custom_hdrs(const struct call *call)
   *
   * @return SIP message, or NULL
   */
@@ -103,10 +105,25 @@ diff --git a/src/call.c b/src/call.c
 +}
 +
 +
++/**
++ * Say the call's keys have since gone over another connection: its key
++ * exchange, or NULL for none (not TLS)
++ *
++ * @param call  Call object
++ * @param group The group's name, or NULL
++ */
++void call_set_tls_group(struct call *call, const char *group)
++{
++	if (call)
++		str_ncpy(call->tls_group, group ? group : "",
++			 sizeof(call->tls_group));
++}
++
++
  const struct sip_msg *call_setup_msg(const struct call *call)
  {
  	return call ? call->setup_msg : NULL;
-@@ -2112,6 +2127,8 @@ static void sipsess_estab_handler(const struct sip_msg *msg, void *arg)
+@@ -2112,6 +2142,8 @@ static void sipsess_estab_handler(const struct sip_msg *msg, void *arg)
  	if (call->outgoing) {
  		mem_deref((void *)call->setup_msg);
  		call->setup_msg = mem_ref((void *)msg);
@@ -115,7 +132,7 @@ diff --git a/src/call.c b/src/call.c
  	}
  
  	set_state(call, CALL_STATE_ESTABLISHED);
-@@ -2471,6 +2488,8 @@ int call_accept(struct call *call, struct sipsess_sock *sess_sock,
+@@ -2471,6 +2503,8 @@ int call_accept(struct call *call, struct sipsess_sock *sess_sock,
  
  	call->outgoing = false;
  	call->setup_msg = mem_ref((void *)msg);

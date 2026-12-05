@@ -1013,7 +1013,7 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         return;
     }
     /* t48pq's refusals (docs/sip.md#quantum-safe): "t48pq,refused,x25519", "t48pq,call_refused,x25519",
-     * "t48pq,limited,no Record-Route" */
+     * "t48pq,limited,no Record-Route", "t48pq,unsafe,UDP" */
     if (!strcmp(type, "MODULE") && !strncmp(param, "t48pq,", 6)) {
         const char *what = param + 6, *data = strchr(what, ',');
         if (acct < 0) return;
@@ -1041,6 +1041,11 @@ void phone_sip_event(const char *type, const char *j, const char *e)
             if (P.c.acct == acct && ((!id[0] && !strncmp(what, "refused,", 8) && P.st == PH_OUTGOING && !P.c.answered && !P.c.id[0]) ||
                                      (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "call_refused,", 13))))
                 P.c.pq_refused = 1;
+            /* a call's keys went over a path that is not quantum-safe (Quantum-safe only off) */
+            if (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "unsafe,", 7) && P.c.tlspq) {
+                logmsg("phone: the call is no longer quantum-safe (%s)", data);
+                P.c.tlspq = 0;
+            }
             /* the call cannot be held or transferred: its in-call requests would not be quantum-safe */
             if (id[0] && !strcmp(id, P.c.id) && !strncmp(what, "limited,", 8)) {
                 logmsg("phone: no hold or transfer on this call (%s)", data);

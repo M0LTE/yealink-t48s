@@ -16,9 +16,9 @@
 #      Record-Route carries it), and is quantum-safe; an answer or early
 #      media of RTP/SAVP with no key ends the call and no RTP reaches the far
 #      end; calls in with a good key, a short key, or over UDP; an offer in
-#      the call over UDP, in a call in to an alias (found by its Call-ID); a
-#      server with no Record-Route: told, and in-call requests still go only
-#      to the server over TLS
+#      the call over UDP, in a call in to an alias (found by its Call-ID,
+#      also one of 300 characters); a server with no Record-Route: told, and
+#      the hold never reaches the far end
 #   2. classic server: mode off as before; quantum-safe only refused before
 #      any SIP is sent, a late client told why, a call out refused; and an
 #      account on a connection another account opened for another name is
@@ -29,7 +29,7 @@
 #
 #   sip/test/pq-test.sh        in the sip/Dockerfile container, after
 #                              sip/build.sh and TARGET=host sip/build.sh.
-#                              About 4 minutes.
+#                              About 5 minutes.
 #
 # No key here is a real one: each run makes its own, for 127.0.0.1 only.
 set -e
@@ -202,6 +202,9 @@ check "a call in through the server with a good key: answered" 'grep -q "^got 20
 uac call sip:bob@127.0.0.1:5060 5080 crypto=badlen > $W/uac-bad.log 2>&1 || true
 check "a call in with a key of the wrong length: refused before it rings" \
     'grep -q "^got 488" $W/uac-bad.log && [ "$(seen bob "incoming call from sip:uac@127.0.0.1:5080 refused: no usable SRTP key")" = 1 ]'
+uac call sip:bob@127.0.0.1:5060 5080 crypto=badfirst > $W/uac-bad2.log 2>&1 || true
+check "a call in whose first usable SRTP line has a short key, and a good one after it: refused before it rings" \
+    'grep -q "^got 488" $W/uac-bad2.log && [ "$(seen bob "incoming call from sip:uac@127.0.0.1:5080 refused: no usable SRTP key")" = 2 ]'
 uac call sip:bob@127.0.0.1:5093 5080 crypto=good > $W/uac-udp.log 2>&1 || true
 check "a call in straight to the phone over UDP: refused before it rings" \
     'grep -q "^got 488" $W/uac-udp.log && [ "$(seen bob "incoming call from sip:uac@127.0.0.1:5080 refused: no TLS")" = 1 ]'
@@ -212,6 +215,11 @@ grep "refresh\|BYE\|hung up" $W/uac-re.log | sed 's/^/  uac: /'
 grep -ho "t48pq: .*refused.*" $W/bob/log | sort -u | head -3 | sed 's/^/  log: /'
 check "an offer in the call over UDP: the call is found by its Call-ID, our keys are not sent, and the call ends" \
     '[ "$(seen bob "response 200 to ? (127.0.0.1:5080) refused: UDP")" -ge 1 ] && grep -q "got BYE\|far end hung up" $W/uac-re.log'
+echo "-- the same with a Call-ID of 300 characters"
+uac call sip:bob@127.0.0.1:5060 5080 crypto=good to=sip:alias@sip.test callid=long answer-after=$W/bob/run/ctrl.sock \
+    refresh=reinvite refresh-to=127.0.0.1:5093 hold=6 > $W/uac-re2.log 2>&1 || true
+check "an offer in the call over UDP, a long Call-ID: found all the same, our keys are not sent, and the call ends" \
+    '[ "$(seen bob "response 200 to ? (127.0.0.1:5080) refused: UDP")" -ge 2 ] && grep -q "got BYE\|far end hung up" $W/uac-re2.log'
 stop
 kam_stop
 
@@ -220,9 +228,13 @@ kam_start pq NO_RR
 instance bob "$HOST_BARESIP" 5093 440 tls compulsory on
 instance alice "$HOST_BARESIP" 5091 1000 udp compulsory off
 settle alice; settle bob
-if pq_call hold $W bob alice; then pass "no Record-Route: told, and the hold went only to the server, over TLS"; else fail "no Record-Route: told, and the hold went only to the server, over TLS"; fi
+# In-call requests go straight to alice's Contact, on the call's own transport, TLS: alice
+# takes no TLS on that port, so the connection fails before any request is sent; were it
+# a TLS connection that is not quantum-safe, t48pq would refuse the request
+if pq_call hold $W bob alice; then pass "no Record-Route: told, and the hold never reached alice"; else fail "no Record-Route: told, and the hold never reached alice"; fi
 grep -ho "t48pq: .*" $W/bob/log | grep -v "TLS to" | sort -u | head -3 | sed 's/^/  log: /'
-check "no Record-Route: nothing of the call went over UDP" '[ "$(seen bob "refused: UDP")" = 0 ]'
+check "no Record-Route: the re-INVITE did not go through the server, nor over UDP" \
+    '! grep -q "dialog request INVITE" $W/kamailio.log && [ "$(seen bob "refused: UDP")" = 0 ]'
 stop
 kam_stop
 

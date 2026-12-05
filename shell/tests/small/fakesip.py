@@ -12,6 +12,7 @@ SOCKET.cmd is done and the file removed:
     pqrefused GROUP           t48pq refuses the first account's server, which chose GROUP: the
                               account's registration fails, and so does the next call dialled
     limited                   t48pq says the call up cannot be held or transferred
+    unsafe                    t48pq says the call's keys went over UDP: no longer quantum-safe
     transfer NUMBER           the far end transfers us: baresip's new call to NUMBER, plain RTP
                               over no TLS, takes the place of the one up"""
 import json
@@ -91,6 +92,9 @@ while True:
                 elif words and words[0] == "limited":
                     for call in calls.values():
                         send(c, type="MODULE", **dict(call, param="t48pq,limited,no Record-Route"))
+                elif words and words[0] == "unsafe":
+                    for call in calls.values():
+                        send(c, type="MODULE", **dict(call, param="t48pq,unsafe,UDP"))
                 elif words and words[0] == "transfer":
                     old = list(calls)
                     call = new_call("outgoing", words[1])

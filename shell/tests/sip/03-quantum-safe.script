@@ -32,6 +32,10 @@ shot shots/phone-in-call-quantum-safe.png
 run sh -c "echo limited > simdata/sip.sock.cmd"
 waitstate note No_hold_or_transfer 3000
 expectstate quantumsafe 1
+# its keys then go over UDP (a mode-off call): the tag goes
+run sh -c "echo unsafe > simdata/sip.sock.cmd"
+waitstate quantumsafe 0 3000
+expectstate encrypted 1
 # the far end transfers us to a call that is neither: both tags go
 run sh -c "echo transfer 1003 > simdata/sip.sock.cmd"
 waitstate peer 1003 3000

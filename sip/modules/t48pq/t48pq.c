@@ -35,10 +35,13 @@
  *  - An established call whose audio is not SRTP a second after it was
  *    answered, or that was not set up over a quantum-safe connection, is
  *    hung up (a backstop: the checks above should leave none).
- *  - In-call requests follow the server's Record-Route. With none they
- *    still go to the server over TLS (the outbound route), which may not
- *    pass them on: such a call cannot be held or transferred, and the
- *    shell is told.
+ *  - In-call requests follow the server's Record-Route. With none, libre
+ *    sends them straight to the far end's Contact, on the call's transport:
+ *    each is refused (above) unless that path is TLS with a post-quantum
+ *    key exchange, or fails to connect. BYE goes straight too, allowed: it
+ *    carries no keys. Such a call cannot be held or transferred, and a
+ *    session timer's refresh (t48timer) fails and ends it: the shell is
+ *    told, and says so.
  *
  * DTLS-SRTP is DTLS 1.2 with a classic key exchange: t48-sip does not start
  * a quantum-safe only account with it. End to end is a later step.
@@ -105,10 +108,12 @@ static const char *media_why(const struct ua *ua)
 }
 
 
-/* an a=crypto value, "<tag> <suite> inline:<key>[|...]": a suite baresip's
- * srtp takes (in any case, as it does) and a key of that suite's length.
- * srtp starts nothing on a key of the wrong length */
-static bool crypto_ok(const struct pl *val)
+/* an a=crypto value, "<tag> <suite> inline:<key>[|...]": 1 a suite
+ * baresip's srtp takes (in any case, as it does) with a key of that suite's
+ * length; 0 such a suite with any other key; -1 a line srtp passes over.
+ * srtp settles on the first line of a suite it takes, and starts nothing if
+ * that line's key is the wrong length: so that line decides */
+static int crypto_ok(const struct pl *val)
 {
 	static const struct { const char *name; size_t len; } suites[] = {
 		{"AES_CM_128_HMAC_SHA1_80", 30}, {"AES_CM_128_HMAC_SHA1_32", 30},
@@ -120,25 +125,31 @@ static bool crypto_ok(const struct pl *val)
 
 	if (re_regex(val->p, val->l,
 		     "[0-9]+[ \t]+[^ \t]+[ \t]+inline:[^|\r\n \t]+", NULL, NULL,
-		     &suite, NULL, &key) ||
-	    base64_decode(key.p, key.l, buf, &n))
-		return false;
-	for (i = 0; i < RE_ARRAY_SIZE(suites); i++)
-		if (!pl_strcasecmp(&suite, suites[i].name) &&
-		    n == suites[i].len)
-			return true;
-	return false;
+		     &suite, NULL, &key))
+		return -1;
+	for (i = 0; i < RE_ARRAY_SIZE(suites); i++) {
+		if (pl_strcasecmp(&suite, suites[i].name))
+			continue;
+		return !base64_decode(key.p, key.l, buf, &n) &&
+			n == suites[i].len;
+	}
+	return -1;
 }
 
 
+/* the first a=crypto line srtp would take: stops there, and says if good */
 static bool crypto_apply(const char *name, const char *value, void *arg)
 {
 	struct pl pl;
+	int *ok = arg, r;
 	(void)name;
-	(void)arg;
 
 	pl_set_str(&pl, value);
-	return crypto_ok(&pl);
+	r = crypto_ok(&pl);
+	if (r < 0)
+		return false;
+	*ok = r;
+	return true;
 }
 
 
@@ -193,14 +204,15 @@ static struct ua *ua_of_msg(const struct mbuf *mb, struct call **callp)
 	struct pl val;
 	struct sip_addr addr;
 	struct le *le;
-	char id[256];
 
 	*callp = NULL;
-	if (hdr_value(mb, "Call-ID", "i", &val) && val.l < sizeof(id)) {
-		pl_strcpy(&val, id, sizeof(id));
-		*callp = uag_call_find(id);
-		if (*callp)
-			return call_get_ua(*callp);
+	if (hdr_value(mb, "Call-ID", "i", &val)) {
+		/* any length: the far end chooses it */
+		for (le = list_head(uag_list()); le; le = le->next) {
+			*callp = call_find_id_pl(ua_calls(le->data), &val);
+			if (*callp)
+				return le->data;
+		}
 	}
 	if (!hdr_value(mb, "From", "f", &val) || sip_addr_decode(&addr, &val))
 		return NULL;
@@ -262,8 +274,25 @@ static void later_add(struct call *call, const char *why, uint32_t ms)
 }
 
 
+/* the call is already being hung up */
+static bool refusing(const struct call *call)
+{
+	struct le *le;
+
+	for (le = list_head(&laters); le; le = le->next) {
+		const struct later *l = le->data;
+
+		if (l->why && !str_cmp(l->id, call_id(call)))
+			return true;
+	}
+	return false;
+}
+
+
 static void refuse_call(struct call *call, const char *why)
 {
+	if (refusing(call))
+		return;         /* a 2xx sent again, say */
 	warning("t48pq: %s: call %s refused: %s, not quantum-safe\n",
 		account_aor(ua_account(call_get_ua(call))), call_peeruri(call),
 		why);
@@ -306,6 +335,24 @@ static int send_handler(enum sip_transp tp, const struct sa *dst,
 	struct pl met = PL("?");
 	(void)arg;
 
+	if (ua && !pq_only(ua)) {
+		/* a call that showed quantum-safe sends its keys over a path
+		 * that is not: it no longer is (mode off: it still goes) */
+		if (call && keys && t48pq_group_safe(call_tls_group(call)) &&
+		    !(tp == SIP_TRANSP_TLS && t48pq_group_safe(group))) {
+			warning("t48pq: %s: call %s is no longer quantum-safe:"
+				" keys over %s\n", account_aor(ua_account(ua)),
+				call_peeruri(call),
+				tp == SIP_TRANSP_TLS && group ? group :
+				sip_transp_name(tp));
+			call_set_tls_group(call,
+					   tp == SIP_TRANSP_TLS ? group : NULL);
+			module_event("t48pq", "unsafe", ua, call, "%s",
+				     tp == SIP_TRANSP_TLS && group ? group :
+				     sip_transp_name(tp));
+		}
+		return 0;
+	}
 	if (!pq_only(ua) || (resp && !keys))
 		return 0;
 	(void)re_regex(p, n, "[^ \r\n]+", &met);
@@ -355,15 +402,18 @@ static bool offer_has_key(const struct sip_msg *msg)
 			continue;
 		val.p = p + 9;
 		val.l = next_line(p, end) - val.p;
-		if (crypto_ok(&val))
-			return true;
+		switch (crypto_ok(&val)) {
+		case 1:  return true;
+		case 0:  return false;   /* the line srtp would take: bad */
+		default: break;
+		}
 	}
 	return false;
 }
 
 
 /* set up over no Record-Route, to a far end not over TLS: its in-call
- * requests go to the server, which may not pass them on */
+ * requests go straight to the far end, and are refused or fail */
 static bool limited(const struct call *call)
 {
 	const struct sip_msg *msg = call_setup_msg(call);
@@ -433,12 +483,14 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		struct call *call = bevent_get_call(event);
 		struct ua *ua = call_get_ua(call);
 		const struct sdp_media *m;
+		int ok;
 
 		if (!call || !pq_only(ua))
 			return;
 		m = stream_sdpmedia(audio_strm(call_audio(call)));
-		if (!m || sdp_media_rattr_apply(m, "crypto", crypto_apply,
-						NULL))
+		ok = 0;
+		if (!m || (sdp_media_rattr_apply(m, "crypto", crypto_apply,
+						 &ok) && ok))
 			return;
 		refuse_call(call, "no usable SRTP key");
 		bevent_set_error(event, EPROTO);

@@ -27,7 +27,9 @@ the audio.
     savp-nokey          answer RTP/SAVP with no a=crypto (quantum-safe test)
     early183            first 183 with that SDP, then wait for CANCEL (hold is the limit)
   for both, in the quantum-safe test:
-    crypto=good|badlen  RTP/SAVP with an SDES key of the right length or a short one
+    crypto=good|badlen|badfirst  RTP/SAVP with an SDES key of the right length, a short
+                        one, or a short one first and a good one after it
+    callid=long         (call) a Call-ID of 300 characters
     to=URI              (call) this To, not the target
     refresh-to=HOST:PORT  (call) the re-INVITE straight there over UDP
   "rtp in N" at the end: RTP packets the far end sent us
@@ -47,8 +49,11 @@ def sdp_for(o):
         return SDP
     s = SDP.replace("RTP/AVP", "RTP/SAVP")
     if crypto:
-        key = base64.b64encode(bytes(random.getrandbits(8) for _ in range(30 if crypto == "good" else 20))).decode()
-        s = s.replace("a=sendrecv\r\n", "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:%s\r\na=sendrecv\r\n" % key)
+        def line(tag, n):
+            key = base64.b64encode(bytes(random.getrandbits(8) for _ in range(n))).decode()
+            return "a=crypto:%d AES_CM_128_HMAC_SHA1_80 inline:%s\r\n" % (tag, key)
+        lines = {"good": line(1, 30), "badlen": line(1, 20), "badfirst": line(1, 20) + line(2, 30)}[crypto]
+        s = s.replace("a=sendrecv\r\n", lines + "a=sendrecv\r\n")
     return s
 
 
@@ -155,7 +160,7 @@ class Peer:
 
 def opts(args):
     o = {"hdr": [], "refresh": [], "hold": None, "answer-after": None, "expect-bye": False, "rel100": False, "no-update": False,
-         "slow-update": False, "savp-nokey": False, "early183": False, "crypto": None, "to": None, "refresh-to": None}
+         "slow-update": False, "savp-nokey": False, "early183": False, "crypto": None, "to": None, "refresh-to": None, "callid": None}
     for a in args:
         k, _, v = a.partition("=")
         if k in ("hdr", "refresh"):
@@ -171,7 +176,8 @@ def call(target, port, o):
     p = Peer(port)
     m = re.match(r"sip:([^@]+)@([^:;>]+):(\d+)", target)
     dest = (m.group(2), int(m.group(3)))
-    callid = "%08x@uac" % random.getrandbits(32)
+    # callid=long: 300 characters, as a far end may choose
+    callid = ("%0300x" % random.getrandbits(1200) if o["callid"] == "long" else "%08x" % random.getrandbits(32)) + "@uac"
     frm = "<sip:uac@127.0.0.1:%d>;tag=%s" % (port, p.tag)
     to = "<%s>" % (o["to"] or target)
     route_set, remote = [], target
