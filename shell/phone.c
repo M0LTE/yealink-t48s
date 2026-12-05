@@ -964,13 +964,20 @@ void phone_sip_link(int up)
             if (P.o_st) { log_call(&P.o); memset(&P.o, 0, sizeof P.o); P.o_st = O_NONE; }
             finish("Call lost", "No service", T48AC_TONE_ERROR);
         }
+        settings_sip_lost();
         update_lamps();
+    } else {
+        settings_sip_ready();
     }
     changed();
 }
 
 void phone_sip_response(const char *token, int ok, const char *data)
 {
+    /* the Remembered keys page asks t48e2e for its list and this phone's fingerprint */
+    if (!strcmp(token, "e2e_keys") || !strcmp(token, "e2e_identity") ||
+        !strcmp(token, "e2e_forget"))
+        settings_sip_result(token, ok, data);
     if (ok) return;
     logmsg("sip: %s failed: %.80s", token, data);
     if (!strcmp(token, "dial") && P.st == PH_OUTGOING && P.c.pq_refused) {

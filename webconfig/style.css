@@ -77,7 +77,7 @@ main.lone form{margin-bottom:16px}
 .field{display:block;margin:0 0 12px}
 .field>span:first-child{display:block;font-size:.9rem;color:var(--dim);margin-bottom:4px}
 .field small{display:block;color:var(--dim);margin-top:4px}
-.field code{overflow-wrap:anywhere}
+.field code,.fp{overflow-wrap:anywhere}
 input,select,textarea,button,.button{font:inherit}
 input:not([type=checkbox]):not([type=range]):not([type=file]),select,textarea{width:100%;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:8px 12px}
 ::placeholder{color:var(--dim);opacity:.7}
@@ -133,6 +133,8 @@ table.list th{text-align:left;font-size:.88rem;font-weight:400;color:var(--dim);
 table.list td{padding:8px 12px 8px 0;border-top:2px solid var(--bg);vertical-align:middle;overflow-wrap:anywhere}
 td.acts{text-align:right;white-space:nowrap;padding-right:0}
 td.acts form{margin-left:4px}
+td.acts form.inline{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+td.acts .check{margin:0}
 /* a field among the actions (a feed's name): sized to it, not the cell, and as tall as the small buttons */
 td.acts input:not([type=checkbox]):not([type=range]):not([type=file]){width:10rem;padding:3px 8px;font-size:.88rem;margin-right:4px}
 /* choosing a theme: each as a small picture of itself, in its own colours and face */

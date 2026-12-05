@@ -17,7 +17,7 @@ CFLAGS += -std=gnu99 -Wall -Wextra -Wno-format-truncation -D_GNU_SOURCE -ffuncti
 LIB ?= ../libt48/$(O)/libt48.a
 # the settings store, the reader of app manifests, the dial plan's checker and the accounts' names are the shell's own files:
 # one implementation of each
-SRC = http.c pages.c wav.c $(O)/assets.c $(SHELL_DIR)/config.c $(SHELL_DIR)/manifest.c $(SHELL_DIR)/dialplan.c $(SHELL_DIR)/certs.c $(SHELL_DIR)/names.c
+SRC = http.c pages.c ctrl.c wav.c $(O)/assets.c $(SHELL_DIR)/config.c $(SHELL_DIR)/manifest.c $(SHELL_DIR)/dialplan.c $(SHELL_DIR)/certs.c $(SHELL_DIR)/names.c $(SHELL_DIR)/e2ekeys.c
 T48_VERSION ?= $(shell git describe --always --dirty 2>/dev/null)
 ifneq ($(T48_VERSION),)
 CFLAGS += -DT48_VERSION='"$(T48_VERSION)"'

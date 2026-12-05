@@ -4,16 +4,20 @@
  * Keeps trying once a second while baresip is not there. */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include "shell.h"
 
+/* a whole list of remembered keys comes back in one answer (e2e_keys) */
+#define RX_MAX (512 * 1024)
+
 static const char *path;
 static int fd = -1;
 static long long retry_at;
-static char rx[8192];
+static char rx[RX_MAX];
 static size_t rxn;
 
 void sipc_init(const char *socket_path) { path = socket_path; }
@@ -98,15 +102,20 @@ void sipc_cmd(const char *command, const char *params) { sipc_cmd_from(NULL, com
 static void message(char *json, size_t len)
 {
     const char *e = json + len;
-    char type[40] = "", tok[40] = "", data[200] = "";
+    char type[40] = "", tok[40] = "";
 
     if (t48_json_true(t48_json_get(json, e, "event"), e)) {
         t48_json_str(t48_json_get(json, e, "type"), e, type, sizeof type);
         phone_sip_event(type, json, e);
     } else if (t48_json_true(t48_json_get(json, e, "response"), e)) {
+        /* as long as the answer itself: a list of keys is many lines */
+        char *data = malloc(len + 1);
+
+        if (!data) return;
         t48_json_str(t48_json_get(json, e, "token"), e, tok, sizeof tok);
-        t48_json_str(t48_json_get(json, e, "data"), e, data, sizeof data);
+        t48_json_str(t48_json_get(json, e, "data"), e, data, len + 1);
         phone_sip_response(tok, t48_json_true(t48_json_get(json, e, "ok"), e), data);
+        free(data);
     }
 }
 

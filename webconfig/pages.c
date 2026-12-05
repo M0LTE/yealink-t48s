@@ -24,6 +24,7 @@
 #include "certs.h"
 #include "names.h"
 #include "zones.h"
+#include "e2ekeys.h"
 
 #ifndef T48_VERSION
 #define T48_VERSION "development build"
@@ -524,6 +525,7 @@ static void account_sound(struct req *r, int n)
 }
 
 static void account_certs(struct req *r);
+static void account_keys(struct req *r);
 
 static void page_accounts(struct req *r)
 {
@@ -607,6 +609,7 @@ static void page_accounts(struct req *r)
       "<small class='dim'>Only calls through an account's server or outbound proxy ring.</small>"
       "<div class='actions'><button type='submit'>Save</button></div></form>", block ? " checked" : "");
     account_certs(r);
+    account_keys(r);
     H("</details>");
     page_end(r);
 }
@@ -641,6 +644,118 @@ static void account_certs(struct req *r)
           "<div class='actions'><button class='primary' type='submit'>Add</button></div></form>");
     }
     H("</div>");
+}
+
+/* ---------- remembered keys (docs/e2e.md): asked of t48e2e ---------- */
+
+/* this phone's identity fingerprint and the people remembered, each with
+ * Forget, inside the Accounts page's Advanced; t48e2e owns the store */
+static void account_keys(struct req *r)
+{
+    static struct e2e_key list[E2E_KEYS_MAX];
+    char *text = malloc(256 * 1024), ident[80] = "", shortfp[80] = "", full[96], date[24];
+    int n = 0, total = 0, offset = 0, err = 0, id_err;
+
+    use_phone_time();
+    H("<div class='sub' id='keys'><h3>Remembered keys</h3>");
+    if (!text) {
+        H("<p class='dim'>No service</p></div>");
+        return;
+    }
+    /* a page at a time: one answer with every key is too big for t48ctrl */
+    while (offset < E2E_KEYS_MAX) {
+        char prm[32];
+        int got, page_total = 0;
+
+        snprintf(prm, sizeof prm, "%d 100", offset);
+        err = sip_cmd("e2e_keys", prm, text, 256 * 1024);
+        if (err != 0) break;
+        got = e2e_keys_parse(text, list + n, E2E_KEYS_MAX - n, &page_total);
+        if (!offset) total = page_total;
+        n += got;
+        offset += got;
+        if (!got || offset >= total) break;
+    }
+    id_err = sip_cmd("e2e_identity", NULL, ident, sizeof ident);
+    free(text);
+    H("<p><span class='dim'>This phone's key</span><br>");
+    if (id_err != 0) {
+        H("<span class='dim'>No service</span>");
+    } else if (!strncmp(ident, "made ", 5)) {
+        e2e_fp_short(ident + 5, shortfp, sizeof shortfp);
+        e2e_fp_full(ident + 5, full, sizeof full);
+        H("<code class='fp'>%s</code><br><span class='dim small'>%s</span>", full, shortfp);
+    } else if (!strcmp(ident, "none")) {
+        H("<span class='dim'>Not made yet</span>");
+    } else {
+        H("<span class='dim'>Not usable</span>");
+    }
+    H("</p>");
+    if (err != 0) {
+        H("<p class='dim'>No service</p></div>");
+        return;
+    }
+    if (!n) {
+        H("<p class='dim'>No remembered keys</p></div>");
+        return;
+    }
+    H("<table class='list'><tbody>");
+    for (int i = 0; i < n; i++) {
+        e2e_fp_short(list[i].fp, shortfp, sizeof shortfp);
+        e2e_date(list[i].when, date, sizeof date);
+        H("<tr><td>%s<br><span class='dim small'>%s%s%s</span></td><td class='acts'>",
+          e2e_aor(list[i].contact), shortfp, date[0] ? ", " : "", date);
+        form_begin(r, "/accounts/keys-forget", "class='inline'");
+        H("<input type='hidden' name='contact' value='%s'>", list[i].contact);
+        sure_box();
+        H("<button type='submit' class='small bad'>Forget</button></form></td></tr>");
+    }
+    H("</tbody></table>");
+    form_begin(r, "/accounts/keys-forget-all", "class='sub'");
+    sure_box();
+    H("<button type='submit' class='bad'>Forget all</button></form>");
+    H("</div>");
+}
+
+static void post_e2e_forget(struct req *r)
+{
+    char contact[256], why[200] = "";
+    int err;
+
+    if (!sure(r)) { flash(r, 1, UNSURE); redirect(r, "/accounts#keys"); return; }
+    if (!line(r, "contact", contact, sizeof contact) || !contact[0]) {
+        flash(r, 1, "Key not forgotten: no address.");
+        redirect(r, "/accounts#keys");
+        return;
+    }
+    err = sip_cmd("e2e_forget", contact, why, sizeof why);
+    if (!err) {
+        logmsg("a remembered key forgotten");
+        flash(r, 0, "Key forgotten.");
+    } else if (err == -1) {
+        flash(r, 1, "Key not forgotten: no phone service.");
+    } else {
+        flash(r, 1, "Key not forgotten: %s.", why[0] ? why : "refused");
+    }
+    redirect(r, "/accounts#keys");
+}
+
+static void post_e2e_forget_all(struct req *r)
+{
+    char why[200] = "";
+    int err;
+
+    if (!sure(r)) { flash(r, 1, UNSURE); redirect(r, "/accounts#keys"); return; }
+    err = sip_cmd("e2e_forget", "all", why, sizeof why);
+    if (!err) {
+        logmsg("all remembered keys forgotten");
+        flash(r, 0, "Keys forgotten.");
+    } else if (err == -1) {
+        flash(r, 1, "Keys not forgotten: no phone service.");
+    } else {
+        flash(r, 1, "Keys not forgotten: %s.", why[0] ? why : "refused");
+    }
+    redirect(r, "/accounts#keys");
 }
 
 static void post_account_cert(struct req *r)
@@ -2539,6 +2654,8 @@ const struct route routes[] = {
     {"POST", "/accounts/block", post_account_block},
     {"POST", "/accounts/cert", post_account_cert},
     {"POST", "/accounts/cert-remove", post_account_cert_remove},
+    {"POST", "/accounts/keys-forget", post_e2e_forget},
+    {"POST", "/accounts/keys-forget-all", post_e2e_forget_all},
     {"POST", "/accounts/ringtone", post_account_ringtone},
     {"POST", "/accounts/dnd", post_dnd},
     {"POST", "/accounts/ringtone-remove", post_account_ringtone_remove},

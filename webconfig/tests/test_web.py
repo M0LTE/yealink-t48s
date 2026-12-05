@@ -8,7 +8,7 @@ form, and the backup round trip. A stand-in for t48-apply writes down what it
 was asked to do. RUNNER=qemu-arm SHELL_BUILD=../shell/build runs the phone's
 own ARM build of the server the same way. The shell's own t48-app installs from the test feed on disk.
 """
-import http.client, os, re, shutil, socket, subprocess, sys, tempfile, time, unittest
+import http.client, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.abspath(sys.argv.pop(1) if len(sys.argv) > 1 else "build")
@@ -40,10 +40,87 @@ def free_port():
     return p
 
 
+class FakeSip:
+    """baresip's control socket, for the things only t48e2e can answer: the
+    remembered keys, this phone's fingerprint, and forgetting one."""
+
+    def __init__(self, path):
+        self.path = path
+        self.keys = []          # [contact, first 16 hex digits, when or "-"]
+        self.identity = "0123456789abcdef" * 4
+        self.calls = []
+        self.stop = False
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(8)
+        self.srv.settimeout(0.1)
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop = True
+        self.thread.join(1)
+        self.srv.close()
+
+    def run(self):
+        while not self.stop:
+            try:
+                c, _ = self.srv.accept()
+            except (socket.timeout, OSError):
+                continue
+            try:
+                buf = b""
+                while b":" not in buf:
+                    d = c.recv(4096)
+                    if not d:
+                        break
+                    buf += d
+                if b":" not in buf:
+                    continue
+                n, rest = buf.split(b":", 1)
+                while len(rest) < int(n):
+                    d = c.recv(4096)
+                    if not d:
+                        break
+                    rest += d
+                msg = json.loads(rest[:int(n)])
+                cmd, arg = msg.get("command", ""), msg.get("params", "") or ""
+                self.calls.append((cmd, arg))
+                ok, data = True, ""
+                if cmd == "e2e_keys":
+                    off, lim = 0, 100
+                    if arg:
+                        parts = arg.split()
+                        off = int(parts[0])
+                        lim = int(parts[1]) if len(parts) > 1 else 100
+                    lim = max(1, min(lim, 100))
+                    page = list(reversed(self.keys))[off:off + lim]
+                    data = "total=%d;" % len(self.keys) + ";".join("%s %s %s" % tuple(k) for k in page)
+                elif cmd == "e2e_identity":
+                    data = "made " + self.identity if self.identity else "none"
+                elif cmd == "e2e_forget" and arg == "all":
+                    self.keys.clear()
+                    data = "forgotten"
+                elif cmd == "e2e_forget":
+                    found = [k for k in self.keys if k[0] == arg]
+                    if found:
+                        self.keys[:] = [k for k in self.keys if k[0] != arg]
+                        data = "forgotten"
+                    else:
+                        ok, data = False, "no such key"
+                out = json.dumps({"response": True, "ok": ok, "data": data,
+                                  "token": msg.get("token", "")}).encode()
+                c.sendall(b"%d:%s," % (len(out), out))
+            except (OSError, ValueError):
+                pass
+            finally:
+                c.close()
+
+
 class Phone:
     """A settings tree and a t48-web serving it."""
 
-    def __init__(self, enabled=True):
+    def __init__(self, enabled=True, sip=True):
         self.dir = tempfile.mkdtemp(prefix="t48web-")
         self.config = os.path.join(self.dir, "config")
         self.state = os.path.join(self.dir, "phone")
@@ -53,6 +130,8 @@ class Phone:
         self.installed = os.path.join(self.dir, "installed")
         for d in (self.config, self.state, self.access, self.installed):
             os.makedirs(d)
+        self.sip = FakeSip(os.path.join(self.dir, "sip.sock")) if sip else None
+        self.sip_path = self.sip.path if self.sip else os.path.join(self.dir, "no-sip.sock")
         self.applied = os.path.join(self.dir, "applied")
         self.apply = os.path.join(self.dir, "apply.sh")
         with open(self.apply, "w") as f:
@@ -81,7 +160,8 @@ class Phone:
             RUNNER + [WEB, "--listen", "127.0.0.1:%d" % self.port, "--config", self.config, "--state", self.state,
              "--apps", self.installed + ":" + os.path.join(SHELL_BUILD, "apps"), "--data", os.path.join(self.dir, "appdata"),
              "--apply", self.apply, "--app", os.path.join(SHELL_BUILD, "t48-app"), "--access", self.access,
-             "--keys", self.keep, "--run", self.run, "--update", self.update, "--restart", self.restart],
+             "--keys", self.keep, "--run", self.run, "--update", self.update, "--restart", self.restart,
+             "--sip", self.sip_path],
             stderr=self.logfile)
         for _ in range(100):
             if self.proc.poll() is not None or (os.path.exists(self.log) and "listening" in read(self.log)):
@@ -95,6 +175,8 @@ class Phone:
             self.proc.wait(5)
         if self.proc:
             self.logfile.close()
+        if self.sip:
+            self.sip.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def cfg(self, *args):
@@ -1701,6 +1783,96 @@ class Paired(unittest.TestCase):
         self.assertEqual(p.proc.wait(5), 0)
         time.sleep(1.3)
         self.assertIn("access", p.applied_list()[-1:])
+
+
+class Keys(unittest.TestCase):
+    """Remembered keys (docs/e2e.md), against a stand-in for baresip's control socket."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.p = Phone().start()
+        cls.b = Browser(cls.p).pair()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.p.stop()
+
+    def ok(self, path, fields, back):
+        r = self.b.post(path, fields)
+        self.assertEqual(r.status, 303, r.body)
+        bad, text = self.b.flash(back)
+        self.assertIs(bad, False, text)
+        return text
+
+    def bad(self, path, fields, back):
+        r = self.b.post(path, fields)
+        self.assertEqual(r.status, 303, r.body)
+        bad, text = self.b.flash(back)
+        self.assertIs(bad, True, text)
+        return text
+
+    def test_keys(self):
+        p, b = self.p, self.b
+        hostile = 'sip:a"<&>@example.org'
+        p.sip.keys = [["sip:1002@example.org", "3f2a9c0177de0b4e", "1765022400"],
+                      ["sip:1003@example.org", "0123456789abcdef", "-"],
+                      [hostile, "0123456789abcdef", "-"]]
+        page = b.get("/accounts").body
+        self.assertIn("Remembered keys", page)
+        self.assertIn("This phone's key", page)
+        self.assertIn("0123 4567 89ab cdef 0123 4567 89ab cdef 0123 4567 89ab cdef 0123 4567 89ab cdef", page)
+        self.assertIn("1002@example.org", page)
+        self.assertIn("3f2a 9c01 77de 0b4e", page)
+        self.assertIn("6 Dec 2025", page)
+        self.assertIn("1003@example.org", page)
+        # an address from the store is text, never markup
+        self.assertIn("a&quot;&lt;&amp;&gt;@example.org", page)
+        self.assertNotIn(hostile, page)
+        # a GET changes nothing: forgetting is a POST with its tick box
+        before = [list(k) for k in p.sip.keys]
+        self.assertEqual(b.get("/accounts/keys-forget?contact=sip:1002@example.org").status, 404)
+        self.assertEqual(p.sip.keys, before)
+        # the tick box is the confirmation
+        self.assertIn("Tick Confirm first.", self.bad("/accounts/keys-forget", {"contact": "sip:1002@example.org"}, "/accounts"))
+        self.assertEqual(len(p.sip.keys), 3)
+        self.assertIn("Key forgotten.", self.ok("/accounts/keys-forget", {"contact": "sip:1002@example.org", "sure": "yes"}, "/accounts"))
+        self.assertNotIn("1002@example.org", b.get("/accounts").body)
+        self.assertIn("1003@example.org", b.get("/accounts").body)
+        # one that is not there
+        self.assertIn("no such key", self.bad("/accounts/keys-forget", {"contact": "sip:1002@example.org", "sure": "yes"}, "/accounts"))
+        # all of them
+        self.assertIn("Keys forgotten.", self.ok("/accounts/keys-forget-all", {"sure": "yes"}, "/accounts"))
+        self.assertEqual(p.sip.keys, [])
+        self.assertIn("No remembered keys", b.get("/accounts").body)
+        # this phone's identity, before it is made
+        p.sip.identity = ""
+        self.assertIn("Not made yet", b.get("/accounts").body)
+        p.sip.identity = "0123456789abcdef" * 4
+
+    def test_keys_pages(self):
+        p, b = self.p, self.b
+        # 150 long addresses: the page asks for them 100 at a time
+        p.sip.keys = [["sip:" + "x" * 234 + "%05d@example.org" % i, "0123456789abcdef", "-"]
+                      for i in range(150)]
+        page = b.get("/accounts").body
+        self.assertIn("sip:" + "x" * 234 + "00149@example.org", page)
+        self.assertIn("sip:" + "x" * 234 + "00000@example.org", page)
+        p.sip.keys.clear()
+
+    def test_keys_no_service(self):
+        p = Phone(sip=False).start()
+        try:
+            b = Browser(p).pair()
+            page = b.get("/accounts").body
+            self.assertIn("Remembered keys", page)
+            self.assertIn("No service", page)
+            r = b.post("/accounts/keys-forget", {"contact": "sip:1002@example.org", "sure": "yes"})
+            self.assertEqual(r.status, 303)
+            bad, text = b.flash("/accounts")
+            self.assertIs(bad, True)
+            self.assertIn("no phone service", text)
+        finally:
+            p.stop()
 
 
 class Update(unittest.TestCase):

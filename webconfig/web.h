@@ -16,6 +16,7 @@ struct web_options {
     const char *keep;     /* t48-access's folder of things that are kept: ssh/authorized_keys */
     const char *update;   /* t48-update */
     const char *restart;  /* what restarts the phone */
+    const char *sip;      /* baresip's control socket (t48ctrl) */
 };
 extern struct web_options wopt;
 
@@ -83,6 +84,12 @@ int run_program(char *const argv[], int wait_ms, char *out, size_t outn, int del
 void run_apply(const char *what, int wait_ms, int delay);
 int save_file(const char *path, const char *text, int mode);   /* atomic; 0 or -1 */
 char *load_file(const char *path, size_t max);                 /* malloc'd, or NULL */
+
+/* ---------- ctrl.c ---------- */
+
+/* a command to baresip over t48ctrl: 0 and its data in out; -2 and its reason
+ * in out; -1 when there is no phone service */
+int sip_cmd(const char *command, const char *params, char *out, size_t outn);
 
 /* ---------- pages.c ---------- */
 
