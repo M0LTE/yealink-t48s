@@ -73,7 +73,7 @@ The password door sets root's password in `/etc/shadow` and starts dropbear with
 
 ## Testing
 
-`make -C shell check` runs [`shell/tests/07-access.script`](../shell/tests/07-access.script): the Access page in the simulator with the real `t48-access` behind it, and stand-ins for `dropbear`, `dropbearkey` and `mkpasswd` ([`shell/tests/access/`](../shell/tests/access)). It checks that SSH stays off at boot, the question, keys-only start, the password reaching the script on its standard input and not the log, the door closing when a key arrives and by hand, forgetting keys, off, and a development build staying on.
+`make -C shell check` runs [`shell/tests/07-access.script`](../shell/tests/07-access.script): the Access page in the simulator with the real `t48-access` behind it, and stand-ins for `dropbear`, `dropbearkey` and `mkpasswd` ([`shell/tests/access/`](../shell/tests/access)). It checks that SSH stays off at boot, the question, keys-only start, the password reaching the script on its standard input and not the log, the door closing when a key arrives and by hand, forgetting keys, off, and a development build staying on. The key-arrival check waits for `Key added` itself: drawing the page reads the access status too, and that must not turn a real key into a failure (issue [#102](https://github.com/M0LTE/yealink-t48s/issues/102)).
 
 ## On the phone (2026-11-23)
 

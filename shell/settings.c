@@ -175,6 +175,7 @@ static char door_password[20];    /* shown while password login is open; never l
 static int door_keys_before;
 static long long door_asked;      /* when password login was asked for */
 static long long acc_checked;
+static int door_closed;           /* the door has closed since the page last looked: it says so then */
 
 /* 1 if it has changed since the last look */
 static int access_read(void)
@@ -188,6 +189,7 @@ static int access_read(void)
         fclose(f);
     }
     if (acc.known == (f != NULL) && !strcmp(raw, acc.raw)) return 0;
+    int was_open = acc.door;
     memset(&acc, 0, sizeof acc);
     snprintf(acc.raw, sizeof acc.raw, "%s", raw);
     acc.known = f != NULL;
@@ -201,6 +203,10 @@ static int access_read(void)
         else if (!strncmp(line, "keys=", 5)) acc.nkeys = atoi(line + 5);
         else if (!strncmp(line, "key=", 4) && listed < MAX_KEYS) snprintf(acc.key[listed++], sizeof acc.key[0], "%s", line + 4);
     }
+    /* Noted here, not where the page looks at it: drawing the page reads the file
+     * too, and a draw between two checks must not hide the change (issue 102). */
+    if (was_open && !acc.door) door_closed = 1;
+    else if (!was_open && acc.door) door_closed = 0;   /* open again: the earlier close is old news */
     return 1;
 }
 
@@ -2034,6 +2040,7 @@ static void confirmed(enum action act, const char *arg)
         if (make_password(door_password) < 0) { message("Not opened", "No random source"); break; }
         door_keys_before = acc.nkeys;
         door_asked = t48_now_ms();
+        door_closed = 0;   /* a new opening: an earlier close is not news */
         run_apply_with("access-door-open", door_password);
         memset(&ov, 0, sizeof ov);
         ov.kind = O_DOOR;
@@ -2403,21 +2410,25 @@ void settings_tick(long long now)
         fw_status()) { rebuild(); redraw_me(); }
     if (depth < 0 || kbd_open || stack[depth].page != P_ACCESS || now < acc_checked + ACCESS_CHECK_MS) return;
     static long shown_left = -1;
-    int was_open = acc.door, changed = access_read();
+    int changed = access_read();
     acc_checked = now;
-    if (was_open && !acc.door) {
+    if (door_closed) {
         /* password login has closed: because a key came, the time ran out, or it was closed by hand */
+        door_closed = 0;
         int had_password = door_password[0] != 0;
         door_password[0] = 0;
         if (ov.kind == O_DOOR || had_password) {
             if (acc.nkeys > door_keys_before) message("Key added", "Password login closed");
             else message("Password login closed", "No key arrived");
         }
+        changed = 1;
     }
-    if (door_password[0] && !acc.door && !was_open && now > door_asked + 5000) {
-        /* asked for, and five seconds later still not open */
+    if (door_password[0] && !acc.door && now > door_asked + 5000) {
+        /* asked for, and five seconds later still not open. A key that arrived even so
+         * counts as one: the door closes as soon as a key is in the list. */
         door_password[0] = 0;
-        if (ov.kind == O_DOOR) message("Password login failed", "");
+        if (acc.nkeys > door_keys_before) message("Key added", "Password login closed");
+        else if (ov.kind == O_DOOR) message("Password login failed", "");
         changed = 1;
     }
     long left = acc.door ? acc.door_until - (long)time(NULL) : -1;
