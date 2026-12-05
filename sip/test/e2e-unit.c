@@ -370,6 +370,32 @@ static void test_keys(const char *dir)
 	CHECK(keys_lookup(dir, "sip:carol@example.com", got) == ENOENT &&
 	      !keys_lookup(dir, c, got),
 	      "full: the oldest goes, the newest stays");
+
+	/* 1000 long addresses: a page at a time, and a 255-character one is
+	 * listed and forgotten */
+	{
+		struct keys_peer *big = malloc(sizeof(*big) * KEYS_MAX_PEERS);
+
+		CHECK(big != NULL, "room for 1000 long addresses");
+		if (big) {
+			keys_forget_all(dir);
+			for (i = 0; i < KEYS_MAX_PEERS; i++) {
+				snprintf(c, sizeof(c), "sip:%0*d%04d@example.org",
+					 235, 0, i);
+				keys_remember_at(dir, c, f1, 0);
+			}
+			i = keys_list(dir, big, KEYS_MAX_PEERS);
+			CHECK(i == KEYS_MAX_PEERS &&
+			      strlen(big[0].contact) == 255,
+			      "1000 long addresses, the first 255 characters");
+			CHECK(keys_lookup(dir, big[0].contact, got) == 0 &&
+			      keys_forget(dir, big[0].contact) == 0,
+			      "a 255-character address is found and forgotten");
+			CHECK(keys_list(dir, big, KEYS_MAX_PEERS) ==
+			      KEYS_MAX_PEERS - 1, "and the rest stay");
+			free(big);
+		}
+	}
 	EVP_PKEY_free(k1);
 	X509_free(x1);
 }

@@ -117,7 +117,9 @@ while True:
                     keys.clear()
                 elif words and words[0] == "keymany":
                     n = int(words[1]) if len(words) > 1 else 0
-                    keys[:] = [[f"sip:k{i}@example.org", f"{i:016x}"[:16], "-"] for i in range(n)]
+                    long = len(words) > 2 and words[2] == "long"
+                    keys[:] = [[("sip:" + "x" * 234 + "%05d@example.org" % i) if long
+                                else f"sip:k{i}@example.org", f"{i:016x}"[:16], "-"] for i in range(n)]
                 elif words and words[0] == "key":
                     contact, fp = words[1], words[2]
                     when = words[3] if len(words) > 3 else "-"
@@ -159,7 +161,14 @@ while True:
                 if what in ("e2e_keys", "e2e_identity", "e2e_forget"):
                     ok, data = True, ""
                     if what == "e2e_keys":
-                        data = ";".join(f"{k[0]} {k[1]} {k[2]}" for k in reversed(keys))
+                        off, lim = 0, 100
+                        if arg:
+                            parts = arg.split()
+                            off = int(parts[0])
+                            lim = int(parts[1]) if len(parts) > 1 else 100
+                        lim = max(1, min(lim, 100))
+                        page = list(reversed(keys))[off:off + lim]
+                        data = f"total={len(keys)};" + ";".join(f"{k[0]} {k[1]} {k[2]}" for k in page)
                     elif what == "e2e_identity":
                         data = f"made {identity}" if identity else "none"
                     elif arg == "all":

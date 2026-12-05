@@ -80,3 +80,18 @@ key ok
 wait 500
 expectstate settings.value No_remembered_keys
 shot shots/phone-settings-e2e-keys-empty.png
+# ---- 1000 long addresses: one page at a time, and a 255-character one is forgettable ----
+key x
+expectstate settings.page advanced
+run sh -c "echo keymany 1000 long > simdata/sip.sock.cmd"
+wait 300
+key ok
+expectstate settings.page e2ekeys
+wait 500
+expectstate settings.rows 105
+expectstate settings.value 0000_0000_0000_03e7
+key ok
+expectstate overlay.title Forget_this_key?
+key ok
+wait 500
+expectstate settings.value 0000_0000_0000_03e6

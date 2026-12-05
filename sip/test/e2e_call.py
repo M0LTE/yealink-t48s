@@ -132,7 +132,8 @@ class Side:
 
     def keys(self):
         """The remembered keys, as e2e_keys gives them: contact, short fingerprint, date."""
-        return [k.split() for k in self.cmd("e2e_keys")["data"].split(";") if k.strip()]
+        return [k.split() for k in self.cmd("e2e_keys")["data"].split(";")
+                if k.strip() and not k.startswith("total=")]
 
     def identity(self):
         return self.cmd("e2e_identity")["data"].split()

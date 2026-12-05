@@ -96,11 +96,11 @@ After the DTLS handshake, the two phones run a short exchange inside the DTLS co
 - **A different key** is a warning (`key_changed`) and the call is unverified, with a code to compare; confirming it replaces the old key. A new phone, a factory reset, a restore from backup (the identity is not in it), or someone in the middle all look like this, and only reading out the code tells them apart. A remembered phone that now shows a P-256 certificate counts as changed too.
 - At most 1000 people; the oldest goes first. The folder is made root's alone (0700) even if it was there before, written as the settings are (beside the old file, synced, renamed over it), and not in the settings backup: the identity belongs to the phone, and a copy elsewhere could pose as it. `identity.pem` is made only when there is none, never over one that is there, damaged or unreadable.
 
-## On the screen
+## Remembered keys on the screen
 
 Settings, Accounts, Advanced, Remembered keys, and the same under Accounts, Advanced on the web setup page. Phone-wide, under Advanced, because the keys are: an address may be called from any account, and Advanced is where the phone-wide security settings, Certificates and Block direct calls, already are.
 
-- **This phone's key**: its identity fingerprint, the first 16 hex digits of its SHA-256 in groups of 4 (`3f2a 9c01 77de 0b4e`). The web setup page shows all 64 digits, in groups of 4, so two owners can compare out of band. `Not made yet` until the identity exists: when the random numbers are not seeded yet, or no DTLS-SRTP account has started or called since.
+- **This phone's key**: the phone shows its identity fingerprint as the first 16 hex digits of its SHA-256 in groups of 4 (`3f2a 9c01 77de 0b4e`). The web setup page shows the same short form and all 64 digits, in groups of 4, so two owners can compare out of band. `Not made yet` until the identity exists: when the random numbers are not seeded yet, or no DTLS-SRTP account has started or called since.
 - **Remembered**: each person's address, the same short fingerprint, and the date it was remembered. Newest first, 100 on a page, with Show older and Show newer. A line from before dates has none.
 - **Forget** asks first (`Forget the key for 1002@example.com?`); **Forget all** asks first too, and says the next call to each is a first call. On the web setup page each is a Confirm tick box and the button. Forgetting means the next call to that address is a first call again: no remembered key, and a code to compare.
 - The list and the forgetting are t48e2e's, through `e2e_keys`, `e2e_identity` and `e2e_forget` on the control socket: the module stays the only writer of `peers`. With no phone service the page says `No service`.
@@ -125,7 +125,7 @@ Either makes SRTP DTLS-SRTP, and ends a call whose code fails (above). The 60 s 
 
 `t48e2e` tells the shell what happens as MODULE events (`"param":"t48e2e,<what>,<detail>"`, with the call): `e2e,<group>`, `classic,<protocol>`, `key_changed`, `verified,remembered`, `sas,<code>` (once both phones have the code), `verified,confirmed`, `sas_failed,<why>`, `refused,<why>`. t48ctrl adds the state to every call event and its catch-up: `e2e`, `sas`, `sasfail`, `keychanged` ([sip.md](sip.md#control-interface)). Commands take the call id, which may be left out only while there is one call: `e2e_confirm`, and `e2e_status`, which prints `level=e2e proto=DTLSv1.3 group=X25519MLKEM768 key=new sas=on6x contact=sip:bob@example.com peer=<fingerprint>` (`key` is new, same, changed, or classic for a P-256 certificate).
 
-For the screens, and the only way to read or change the store: `e2e_keys` prints one record per person, newest first, `contact shortfp when;` (`-` for a line from before dates); `e2e_identity` prints `made <64 hex>`, `none` or `broken`; `e2e_forget <aor>|all` forgets one person or everyone, and the next call to them is a first call.
+For the screens, and the only way to read or change the store: `e2e_keys [offset [limit]]` prints `total=N;` and then one record per person, newest first, `contact shortfp when;` (`-` for a line from before dates), 100 at most in one answer: the phone asks for the page it shows, and the web setup page asks for them a page at a time. A whole list in one answer would be too big for t48ctrl's socket, which drops a client that cannot take it all at once. `e2e_identity` prints `made <64 hex>`, `none` or `broken`; `e2e_forget <aor>|all` forgets one person or everyone, and the next call to them is a first call.
 
 ## Threat model
 
@@ -165,11 +165,12 @@ This is ZRTP's design (RFC 6189) moved onto DTLS: its hash commitment, which sto
 | A nonce that does not open its commitment, a commitment that changes, messages relayed between legs, two sides that see different exporters or certificates | caught; no code |
 | Mallory runs the exchange honestly on both legs, 2000 times | the two codes never matched |
 | Identity key: made only when none is there, ML-DSA-65, self-signed, read back the same, file and folder root's alone; damaged or unreadable | refused, never replaced |
-| Remembered keys: stored with their type and the date, a line from before dates read with none, a non-ML-DSA line not taken, replaced, a prefix of an address is not the address, the oldest dropped when full; forgotten one, forgotten all, the others kept | as said |
+| Remembered keys: stored with their type and the date, a line from before dates read with none, a non-ML-DSA line not taken, replaced, a prefix of an address is not the address, the oldest dropped when full; forgotten one, forgotten all, the others kept; 1000 addresses of 255 characters, one found and forgotten | as said |
 | A first call, `srtp=dtls` both ends | DTLS 1.3, X25519MLKEM768 both sides; each saw the other's ML-DSA identity; the same code; confirmed on both; tones both ways |
 | The next call | verified by the remembered key on both sides at once |
 | The list through `e2e_keys` and `e2e_identity`, then `e2e_forget` on alice only | alice lists bob's key and its date and her own identity; bob still has alice's; the next call is alice's first call, bob's remembered |
 | `e2e_forget all` on both | both lists empty; the next call is a first call on both, and confirming remembers both again |
+| 1000 addresses of 255 characters through `e2e_keys`, a page at a time | 10 pages of 100, total 1000; the control socket still answers; one 255-character address forgotten, 999 left |
 | Mallory in the middle | both legs end to end; the codes differ; both sides warn the key changed; neither verified |
 | The same with no remembered keys | the codes differ |
 | Bob limited to DTLS 1.2 and classic groups (an OpenSSL config file), with no identity | DTLS 1.2 SRTP call, x25519, tones both ways |
@@ -199,7 +200,7 @@ This is ZRTP's design (RFC 6189) moved onto DTLS: its hash commitment, which sto
 | The server strips the identity attribute and puts baresip's `dtls_srtp` (OpenSSL 4.1) in the middle, first call | alice: end to end with a classic certificate, no code, confirm refused (pinned: not detectable on first contact) |
 | The same after the two had confirmed a code | both sides: key changed, no code, confirm refused |
 
-The screens are tested in the simulator: [`shell/tests/sip/05-e2e-keys.script`](../shell/tests/sip/05-e2e-keys.script) and [`shell/tests/small/16-e2e-keys.script`](../shell/tests/small/16-e2e-keys.script) cover the list, the dates, `Not made yet`, both questions and the empty list, on the T48S and the T46S. The web setup page is in [`webconfig/tests/test_web.py`](../webconfig/tests/test_web.py): the list, the full fingerprint, the tick box, forgetting one and all, and `No service`.
+The screens are tested in the simulator: [`shell/tests/sip/05-e2e-keys.script`](../shell/tests/sip/05-e2e-keys.script) and [`shell/tests/small/16-e2e-keys.script`](../shell/tests/small/16-e2e-keys.script) cover the list, the dates, `Not made yet`, both questions, the empty list, and 1000 long addresses on the T48S, on both models. The web setup page is in [`webconfig/tests/test_web.py`](../webconfig/tests/test_web.py): the list, the full fingerprint, the tick box, forgetting one and all, a hostile address shown as text and not forgotten by a GET, 150 long addresses in pages, and `No service`.
 
 `sip/test/tls-test.sh` and `sip/test/call-test.sh` pass with this build (host, and ARM under qemu-arm); the DTLS-SRTP calls now use `t48e2e`. So does the shell's DTLS-SRTP scenario in `sip/test/phone-test.sh` (`28-srtp`).
 

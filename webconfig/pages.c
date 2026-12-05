@@ -654,7 +654,7 @@ static void account_keys(struct req *r)
 {
     static struct e2e_key list[E2E_KEYS_MAX];
     char *text = malloc(256 * 1024), ident[80] = "", shortfp[80] = "", full[96], date[24];
-    int n = 0, err, id_err;
+    int n = 0, total = 0, offset = 0, err = 0, id_err;
 
     use_phone_time();
     H("<div class='sub' id='keys'><h3>Remembered keys</h3>");
@@ -662,9 +662,21 @@ static void account_keys(struct req *r)
         H("<p class='dim'>No service</p></div>");
         return;
     }
-    err = sip_cmd("e2e_keys", NULL, text, 256 * 1024);
+    /* a page at a time: one answer with every key is too big for t48ctrl */
+    while (offset < E2E_KEYS_MAX) {
+        char prm[32];
+        int got, page_total = 0;
+
+        snprintf(prm, sizeof prm, "%d 100", offset);
+        err = sip_cmd("e2e_keys", prm, text, 256 * 1024);
+        if (err != 0) break;
+        got = e2e_keys_parse(text, list + n, E2E_KEYS_MAX - n, &page_total);
+        if (!offset) total = page_total;
+        n += got;
+        offset += got;
+        if (!got || offset >= total) break;
+    }
     id_err = sip_cmd("e2e_identity", NULL, ident, sizeof ident);
-    if (err == 0) n = e2e_keys_parse(text, list, E2E_KEYS_MAX);
     free(text);
     H("<p><span class='dim'>This phone's key</span><br>");
     if (id_err != 0) {

@@ -42,9 +42,10 @@
  *   refused,<why>          the call is ended or not taken
  * Commands: e2e_confirm [call-id], e2e_status [call-id]; the call id may be
  * left out only while there is one call. For the screens, and only through
- * this module (the peers file has one writer): e2e_keys, the people
- * remembered as "contact shortfp when;" newest first; e2e_identity, "made
- * <fingerprint>", "none" or "broken"; and e2e_forget <aor>|all.
+ * this module (the peers file has one writer): e2e_keys [offset [limit]],
+ * the people remembered newest first as "total=N;" and then "contact
+ * shortfp when;", 100 at most; e2e_identity, "made <fingerprint>", "none"
+ * or "broken"; and e2e_forget <aor>|all.
  */
 #include <errno.h>
 #include <string.h>
@@ -1463,38 +1464,49 @@ static int cmd_status(struct re_printf *pf, void *arg)
 }
 
 
-/* the people remembered, newest first, for the screens: contact, the first
- * 16 hex digits of the fingerprint, and when it was remembered (or -) */
+/* the people remembered, newest first, for the screens: total=N; then
+ * contact, the first 16 hex digits of the fingerprint, and when it was
+ * remembered (or -). A page at a time: one answer must stay small enough
+ * for t48ctrl's socket (see client_send), so 100 at most. */
 static int cmd_keys(struct re_printf *pf, void *arg)
 {
+	const struct cmd_arg *carg = arg;
 	struct keys_peer *list;
-	int i, n;
+	int i, n, total, offset = 0, limit = 100;
 
-	(void)arg;
+	if (str_isset(carg->prm))
+		sscanf(carg->prm, "%d %d", &offset, &limit);
+	if (offset < 0)
+		offset = 0;
+	if (limit < 1)
+		limit = 1;
+	if (limit > 100)
+		limit = 100;
 	list = malloc(sizeof(*list) * KEYS_MAX_PEERS);
 	if (!list)
 		return ENOMEM;
-	n = keys_list(e2e.dir, list, KEYS_MAX_PEERS);
-	if (n < 0) {
-		re_hprintf(pf, "cannot read %s/peers: %m", e2e.dir, -n);
+	total = keys_list(e2e.dir, list, KEYS_MAX_PEERS);
+	if (total < 0) {
+		re_hprintf(pf, "cannot read %s/peers: %m", e2e.dir, -total);
 		free(list);
-		return -n;
+		return -total;
 	}
-	for (i = n - 1; i >= 0; i--) {
+	re_hprintf(pf, "total=%d;", total);
+	for (i = offset; i < offset + limit && i < total; i++) {
 		static const char hx[] = "0123456789abcdef";
+		const struct keys_peer *p = &list[total - 1 - i];
 		char fp[17];
 		int j;
 
 		for (j = 0; j < 8; j++) {
-			fp[2 * j] = hx[list[i].fp[j] >> 4];
-			fp[2 * j + 1] = hx[list[i].fp[j] & 15];
+			fp[2 * j] = hx[p->fp[j] >> 4];
+			fp[2 * j + 1] = hx[p->fp[j] & 15];
 		}
 		fp[16] = '\0';
-		if (list[i].when > 0)
-			re_hprintf(pf, "%s %s %lld;", list[i].contact, fp,
-				   list[i].when);
+		if (p->when > 0)
+			re_hprintf(pf, "%s %s %lld;", p->contact, fp, p->when);
 		else
-			re_hprintf(pf, "%s %s -;", list[i].contact, fp);
+			re_hprintf(pf, "%s %s -;", p->contact, fp);
 	}
 	free(list);
 	return 0;

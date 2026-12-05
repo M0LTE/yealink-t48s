@@ -61,13 +61,14 @@ const char *e2e_aor(const char *contact)
     return contact;
 }
 
-/* "contact fp when;contact fp when;": a contact has no spaces, so the
- * fields are split on them; when is "-" for a line from before dates */
-int e2e_keys_parse(const char *text, struct e2e_key *out, int max)
+/* "total=N;contact fp when;contact fp when;": a contact has no spaces, so
+ * the fields are split on them; when is "-" for a line from before dates */
+int e2e_keys_parse(const char *text, struct e2e_key *out, int max, int *total)
 {
     const char *p = text ? text : "";
-    int n = 0;
+    int n = 0, seen_total = 0;
 
+    if (total) *total = 0;
     while (*p && n < max) {
         const char *end = strchr(p, ';');
         char rec[400], *contact, *fp, *when, *more;
@@ -80,6 +81,11 @@ int e2e_keys_parse(const char *text, struct e2e_key *out, int max)
         contact = rec;
         while (*contact == ' ') contact++;
         if (!*contact) continue;
+        if (!strncmp(contact, "total=", 6)) {
+            if (total) *total = atoi(contact + 6);
+            seen_total = 1;
+            continue;
+        }
         fp = strchr(contact, ' ');
         if (!fp) continue;
         *fp++ = 0;
@@ -96,5 +102,6 @@ int e2e_keys_parse(const char *text, struct e2e_key *out, int max)
         out[n].when = *when && *when != '-' ? atoll(when) : 0;
         n++;
     }
+    if (total && !seen_total) *total = n;
     return n;
 }

@@ -85,13 +85,15 @@ static int came_from_launcher;
 static char dirty[24];            /* settings file changed on this page, applied on leaving it */
 
 /* Remembered keys (docs/e2e.md): t48e2e owns the store, and answers the
- * page's questions. 100 on a page: a page of the list at a time. */
+ * page's questions. 100 on a page, one page at a time: a whole list in one
+ * answer is too big for t48ctrl's socket. */
 enum { E2E_PAGE = 100 };
-static struct e2e_key e2e_keys[E2E_KEYS_MAX];
-static int e2e_nkeys, e2e_keys_at;
+static struct e2e_key e2e_keys[E2E_PAGE];
+static int e2e_nkeys, e2e_nkeys_total, e2e_keys_at;
 static enum { E2E_LOADING, E2E_LOADED, E2E_FAILED } e2e_keys_state;
 static char e2e_id[65];
 static enum { E2E_ID_LOADING, E2E_ID_MADE, E2E_ID_NONE, E2E_ID_BROKEN } e2e_id_state;
+static char e2e_forget_to[256];   /* the full address the question is about */
 static void keys_request(void);
 
 static t48_kbd kbd;
@@ -681,10 +683,19 @@ static void message(const char *t, const char *text)
 
 /* ---------- remembered keys (docs/e2e.md): asked of t48e2e ---------- */
 
+static void keys_page_request(void)
+{
+    char prm[32];
+
+    if (!sipc_connected()) return;
+    snprintf(prm, sizeof prm, "%d %d", e2e_keys_at, E2E_PAGE);
+    sipc_cmd("e2e_keys", prm);
+}
+
 static void keys_request(void)
 {
     if (!sipc_connected()) return;
-    sipc_cmd("e2e_keys", NULL);
+    keys_page_request();
     sipc_cmd("e2e_identity", NULL);
 }
 
@@ -693,17 +704,43 @@ static int keys_showing(void)
     return depth >= 0 && stack[depth].page == P_E2EKEYS;
 }
 
+/* after a page arrives: the first person on it, not the heading above them */
+static void keys_select_first(void)
+{
+    for (int i = 0; i < nrows; i++)
+        if (rows[i].kind == R_ACTION && rows[i].target == A_E2E_FORGET) {
+            stack[depth].sel = i;
+            return;
+        }
+}
+
 void settings_sip_result(const char *token, int ok, const char *data)
 {
     if (!strcmp(token, "e2e_keys")) {
         if (ok) {
-            e2e_nkeys = e2e_keys_parse(data, e2e_keys, E2E_KEYS_MAX);
+            e2e_nkeys = e2e_keys_parse(data, e2e_keys, E2E_PAGE, &e2e_nkeys_total);
             e2e_keys_state = E2E_LOADED;
+            /* the page the list shrank under: ask for the last one there is */
+            if (e2e_nkeys_total > 0 && e2e_keys_at >= e2e_nkeys_total) {
+                e2e_keys_at = ((e2e_nkeys_total - 1) / E2E_PAGE) * E2E_PAGE;
+                e2e_keys_state = E2E_LOADING;
+                keys_page_request();
+            } else if (!e2e_nkeys_total) {
+                e2e_keys_at = 0;
+            }
         } else {
             e2e_nkeys = 0;
+            e2e_nkeys_total = 0;
             e2e_keys_state = E2E_FAILED;
         }
-        if (keys_showing()) { rebuild(); redraw_me(); }
+        if (keys_showing()) {
+            rebuild();
+            if (e2e_keys_state == E2E_LOADED) {
+                keys_select_first();
+                rebuild();
+            }
+            redraw_me();
+        }
     } else if (!strcmp(token, "e2e_identity")) {
         if (ok && !strncmp(data, "made ", 5)) {
             snprintf(e2e_id, sizeof e2e_id, "%s", data + 5);
@@ -1050,11 +1087,11 @@ static void build_e2ekeys(void)
         snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "No remembered keys");
         return;
     }
-    if (e2e_keys_at > e2e_nkeys - 1) e2e_keys_at = 0;
-    int last = e2e_keys_at + E2E_PAGE;
-    if (last > e2e_nkeys) last = e2e_nkeys;
-    for (int i = e2e_keys_at; i < last; i++) {
-        struct row *r = add_action(e2e_aor(e2e_keys[i].contact), A_E2E_FORGET, e2e_keys[i].contact);
+    for (int i = 0; i < e2e_nkeys; i++) {
+        /* the full address is in the page's own list: a row's arg is too small for it */
+        char at[8];
+        snprintf(at, sizeof at, "%d", i);
+        struct row *r = add_action(e2e_aor(e2e_keys[i].contact), A_E2E_FORGET, at);
         e2e_fp_short(e2e_keys[i].fp, fp, sizeof fp);
         snprintf(r->value, sizeof r->value, "%s", fp);
         e2e_date(e2e_keys[i].when, date, sizeof date);
@@ -1062,7 +1099,7 @@ static void build_e2ekeys(void)
         if (r->sub[0]) r->flags |= F_TWOLINE;
     }
     if (e2e_keys_at > 0) add_action("Show newer", A_E2E_KEYS_NEWER, "");
-    if (last < e2e_nkeys) add_action("Show older", A_E2E_KEYS_OLDER, "");
+    if (e2e_keys_at + e2e_nkeys < e2e_nkeys_total) add_action("Show older", A_E2E_KEYS_OLDER, "");
     add_action("Forget all keys", A_E2E_FORGET_ALL, "")->flags |= F_DANGER;
 }
 
@@ -1857,6 +1894,7 @@ static void push(enum page p, const char *arg)
     if (p == P_E2EKEYS) {
         e2e_keys_at = 0;
         e2e_nkeys = 0;
+        e2e_nkeys_total = 0;
         e2e_keys_state = E2E_LOADING;
         e2e_id[0] = 0;
         e2e_id_state = E2E_ID_LOADING;
@@ -2113,14 +2151,22 @@ static void do_action(const struct row *r)
         snprintf(ov.arg, sizeof ov.arg, "%s", r->arg);
         snprintf(ov.title, sizeof ov.title, "Remove %s?", r->label);
         break;
-    case A_E2E_FORGET:
+    case A_E2E_FORGET: {
+        int i = atoi(r->arg);
+        if (i < 0 || i >= e2e_nkeys) break;
+        snprintf(e2e_forget_to, sizeof e2e_forget_to, "%s", e2e_keys[i].contact);
         memset(&ov, 0, sizeof ov);
         ov.kind = O_CONFIRM;
         ov.act = A_E2E_FORGET;
-        snprintf(ov.arg, sizeof ov.arg, "%s", r->arg);
-        snprintf(ov.title, sizeof ov.title, "Forget the key for %s?", e2e_aor(r->arg));
+        if (strlen(e2e_aor(e2e_forget_to)) < 60)
+            snprintf(ov.title, sizeof ov.title, "Forget the key for %s?", e2e_aor(e2e_forget_to));
+        else {
+            snprintf(ov.title, sizeof ov.title, "Forget this key?");
+            snprintf(ov.text, sizeof ov.text, "%s", e2e_aor(e2e_forget_to));
+        }
         ov.yes = "Forget";
         break;
+    }
     case A_E2E_FORGET_ALL:
         memset(&ov, 0, sizeof ov);
         ov.kind = O_CONFIRM;
@@ -2130,18 +2176,20 @@ static void do_action(const struct row *r)
         snprintf(ov.text, sizeof ov.text, "The next call to each is a first call");
         break;
     case A_E2E_KEYS_OLDER:
-        e2e_keys_at += E2E_PAGE;
-        if (e2e_keys_at > e2e_nkeys - 1) e2e_keys_at = e2e_nkeys > E2E_PAGE ? e2e_nkeys - E2E_PAGE : 0;
-        rebuild();
-        for (int i = 0; i < nrows; i++)
-            if (rows[i].kind == R_ACTION && rows[i].target == A_E2E_FORGET) { stack[depth].sel = i; break; }
+        if (e2e_keys_at + e2e_nkeys < e2e_nkeys_total) {
+            e2e_keys_at += E2E_PAGE;
+            e2e_keys_state = E2E_LOADING;
+            keys_page_request();
+            stack[depth].sel = 0;
+        }
         break;
     case A_E2E_KEYS_NEWER:
-        e2e_keys_at -= E2E_PAGE;
-        if (e2e_keys_at < 0) e2e_keys_at = 0;
-        rebuild();
-        for (int i = 0; i < nrows; i++)
-            if (rows[i].kind == R_ACTION && rows[i].target == A_E2E_FORGET) { stack[depth].sel = i; break; }
+        if (e2e_keys_at > 0) {
+            e2e_keys_at -= E2E_PAGE;
+            e2e_keys_state = E2E_LOADING;
+            keys_page_request();
+            stack[depth].sel = 0;
+        }
         break;
     case A_FORGET_KEYS:
         memset(&ov, 0, sizeof ov);
@@ -2210,7 +2258,7 @@ static void confirmed(enum action act, const char *arg)
         break;
     case A_FORGET_KEYS: run_apply("access-forget-keys"); break;
     case A_E2E_FORGET:
-        sipc_cmd("e2e_forget", arg);
+        sipc_cmd("e2e_forget", e2e_forget_to);
         break;
     case A_E2E_FORGET_ALL:
         sipc_cmd("e2e_forget", "all");

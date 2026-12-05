@@ -35,6 +35,9 @@
 #      nobody
 #  10. an owner's config from an older release (dtls_srtp, no t48pq): t48-sip
 #      puts the modules in and the call is end to end
+#  11. 1000 addresses of 255 characters through e2e_keys, a page at a time:
+#      the t48ctrl answer stays small, the link still answers, and one is
+#      forgotten
 #   8. failing closed: bob's RTP DTLS sent to a black hole (udpsink.py) so
 #      only RTCP's finishes: nothing flows; no rtcp-mux; and attackers, by
 #      t48e2e_test_attack: a different certificate on RTCP, a fingerprint
@@ -54,7 +57,7 @@ HOST_BARESIP=${HOST_BARESIP:-$T/sip-host/bin/baresip}
 ARM_BARESIP=${ARM_BARESIP:-$T/sip-arm/bin/baresip}
 W=${W:-/tmp/t48-sip-test}
 rm -rf $W/* && mkdir -p $W
-SECTIONS=${SECTIONS:-0123456789A}
+SECTIONS=${SECTIONS:-0123456789AB}
 on() { case "$SECTIONS" in *$1*) return 0 ;; esac; return 1; }
 FAILS=0
 OLDCFG= KAM_CONF= PIDS= MITM= MALLORY_BIN= MALLORY_SIP= BOB_CONF= BOB_BIN= BOB_SIP= ALICE_BIN= SIP2= ALICE_CFG= BOB_CFG= ALICE_PORTS= SINK=
@@ -372,6 +375,17 @@ call old-config "quantum_safe_only=e2e" "srtp=dtls" e2e same-code tones "logged=
 OLDCFG=
 grep -q "^module.*t48e2e.so" $W/alice/run/config 2>/dev/null || grep -q "t48e2e" $W/old-config-alice.log &&
     pass "dtls_srtp became t48e2e" || fail "dtls_srtp became t48e2e"
+kam_stop
+fi
+
+if on B; then
+echo "== 11. 1000 long addresses, a page at a time"
+kam_start
+PYTHONPATH="$SIP/test" python3 "$SIP/test/e2e_keys.py" $W seed
+instance alice "${ALICE_BIN:-$HOST_BARESIP}" 5091 "srtp=dtls" ausine,440 aufile,$W/alice-heard.wav
+wait_registered alice || true
+if PYTHONPATH="$SIP/test" python3 "$SIP/test/e2e_keys.py" $W check; then pass "keys-pages"; else fail "keys-pages"; fi
+stop
 kam_stop
 fi
 

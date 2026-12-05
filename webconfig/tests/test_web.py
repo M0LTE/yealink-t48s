@@ -88,7 +88,14 @@ class FakeSip:
                 self.calls.append((cmd, arg))
                 ok, data = True, ""
                 if cmd == "e2e_keys":
-                    data = ";".join("%s %s %s" % tuple(k) for k in reversed(self.keys))
+                    off, lim = 0, 100
+                    if arg:
+                        parts = arg.split()
+                        off = int(parts[0])
+                        lim = int(parts[1]) if len(parts) > 1 else 100
+                    lim = max(1, min(lim, 100))
+                    page = list(reversed(self.keys))[off:off + lim]
+                    data = "total=%d;" % len(self.keys) + ";".join("%s %s %s" % tuple(k) for k in page)
                 elif cmd == "e2e_identity":
                     data = "made " + self.identity if self.identity else "none"
                 elif cmd == "e2e_forget" and arg == "all":
@@ -1806,8 +1813,10 @@ class Keys(unittest.TestCase):
 
     def test_keys(self):
         p, b = self.p, self.b
+        hostile = 'sip:a"<&>@example.org'
         p.sip.keys = [["sip:1002@example.org", "3f2a9c0177de0b4e", "1765022400"],
-                      ["sip:1003@example.org", "0123456789abcdef", "-"]]
+                      ["sip:1003@example.org", "0123456789abcdef", "-"],
+                      [hostile, "0123456789abcdef", "-"]]
         page = b.get("/accounts").body
         self.assertIn("Remembered keys", page)
         self.assertIn("This phone's key", page)
@@ -1816,9 +1825,16 @@ class Keys(unittest.TestCase):
         self.assertIn("3f2a 9c01 77de 0b4e", page)
         self.assertIn("6 Dec 2025", page)
         self.assertIn("1003@example.org", page)
+        # an address from the store is text, never markup
+        self.assertIn("a&quot;&lt;&amp;&gt;@example.org", page)
+        self.assertNotIn(hostile, page)
+        # a GET changes nothing: forgetting is a POST with its tick box
+        before = [list(k) for k in p.sip.keys]
+        self.assertEqual(b.get("/accounts/keys-forget?contact=sip:1002@example.org").status, 404)
+        self.assertEqual(p.sip.keys, before)
         # the tick box is the confirmation
         self.assertIn("Tick Confirm first.", self.bad("/accounts/keys-forget", {"contact": "sip:1002@example.org"}, "/accounts"))
-        self.assertEqual(len(p.sip.keys), 2)
+        self.assertEqual(len(p.sip.keys), 3)
         self.assertIn("Key forgotten.", self.ok("/accounts/keys-forget", {"contact": "sip:1002@example.org", "sure": "yes"}, "/accounts"))
         self.assertNotIn("1002@example.org", b.get("/accounts").body)
         self.assertIn("1003@example.org", b.get("/accounts").body)
@@ -1832,6 +1848,16 @@ class Keys(unittest.TestCase):
         p.sip.identity = ""
         self.assertIn("Not made yet", b.get("/accounts").body)
         p.sip.identity = "0123456789abcdef" * 4
+
+    def test_keys_pages(self):
+        p, b = self.p, self.b
+        # 150 long addresses: the page asks for them 100 at a time
+        p.sip.keys = [["sip:" + "x" * 234 + "%05d@example.org" % i, "0123456789abcdef", "-"]
+                      for i in range(150)]
+        page = b.get("/accounts").body
+        self.assertIn("sip:" + "x" * 234 + "00149@example.org", page)
+        self.assertIn("sip:" + "x" * 234 + "00000@example.org", page)
+        p.sip.keys.clear()
 
     def test_keys_no_service(self):
         p = Phone(sip=False).start()

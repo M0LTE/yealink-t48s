@@ -11,13 +11,14 @@
 enum { E2E_KEYS_MAX = 1000 };
 
 struct e2e_key {
-    char contact[200];   /* sip:user@host, as the store has it */
+    char contact[256];   /* sip:user@host, as the store has it: up to 255 */
     char fp[17];         /* the first 16 hex digits of the fingerprint */
     long long when;      /* seconds since 1970, or 0: no date in the store */
 };
 
-/* the e2e_keys answer, "contact fp when;" newest first: how many were read */
-int e2e_keys_parse(const char *text, struct e2e_key *out, int max);
+/* the e2e_keys answer, "total=N;" then "contact fp when;" newest first: how
+ * many were read, and the whole store's count in *total */
+int e2e_keys_parse(const char *text, struct e2e_key *out, int max, int *total);
 
 /* the first 16 hex digits in groups of 4: "3f2a 9c01 77de 0b4e" */
 void e2e_fp_short(const char *hex, char *out, size_t n);
