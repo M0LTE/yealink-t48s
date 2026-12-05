@@ -79,8 +79,9 @@ expectstate overlay door
 
 # ---- the key arrives (ssh-copy-id adds a line): the door closes by itself ----
 run echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOeStCLCiE0njMGEkRNUHaNmd+dNxoLC9NECKxV/wLQ9 tom@desk" >> simdata/access/keep/ssh/authorized_keys
-waitstate overlay message 5000
-expectstate overlay.title Key_added
+# wait for the words themselves, not just any message: a draw may read the closed
+# status before the page's own check does, and must not turn this into a failure (issue 102)
+waitstate overlay.title Key_added 5000
 expectstate door.password (none)
 run grep -qx door=closed simdata/access/status
 run grep -qx 'root:\*:::::::' simdata/access/etc/shadow
