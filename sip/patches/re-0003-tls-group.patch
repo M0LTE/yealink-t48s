@@ -4,42 +4,52 @@ docs/sip.md#quantum-safe.
 
 tls_group_name gives a TLS connection's negotiated key exchange group by
 OpenSSL's name ("X25519MLKEM768", "x25519"), and sip_msg_tls_group the
-same for the connection a SIP message came on. tls_peer_auth describes how
-the peer proved who it is: the key of its certificate, then the other keys
-up the verified chain ("ML-DSA-65", "RSA-2048 under ECDSA P-256"), and,
-when every key is ML-DSA, any certificate or handshake signature that is
-not. It fails when the peer sent no verified certificate (a connection the
-far end opened, say). sip_msg_tls_auth gives it for the connection a SIP
-message came on. sip_set_tls_handler sets a handler told about each TLS
-connection once its handshake is done (the peer, the host name its
-certificate was checked against, the group, the description); a non-zero
-return closes it. sip_set_send_handler sets a handler asked about each
-message, request or response, just before it is sent, on any transport,
-over a new connection (when its handshake is done) or one already open,
-whoever opened it and for whatever name: the transport, the peer, the host
-name, the TLS group, the description and the message. A non-zero return
-refuses the message and nothing of it is sent.
+same for the connection a SIP message came on. tls_peer_auth says whether
+the peer proved who it is with ML-DSA alone: every key in the verified
+chain, every certificate signature and its handshake signature, compared
+by object identifier. Beside that, for the log only, it describes the
+chain: the key of its certificate, then the other keys up to the root
+("ML-DSA-65", "RSA-2048 under ECDSA P-256"), and any signature that is not
+ML-DSA when the keys do not say so. It fails when the peer's certificate
+was not checked. A TLS connection we open records both once its handshake
+is done; sip_msg_tls_auth and sip_msg_tls_auth_pq give them for the
+connection a SIP message came on. sip_set_tls_handler sets a handler told
+about each TLS connection once its handshake is done (the peer, the host
+name its certificate was checked against, the group, the description, the
+flag); a non-zero return closes it. sip_set_send_handler sets a handler
+asked about each message, request or response, just before it is sent, on
+any transport, over a new connection (when its handshake is done) or one
+already open, whoever opened it: the transport, the peer, the host name,
+the TLS group, the description, the flag and the message. A non-zero
+return refuses the message and nothing of it is sent.
+
+A TLS connection is reused only for the host name its certificate was
+checked against (in any case), or for a request to its address given as
+an address; a request for another name at the same address gets its own
+connection and its own check, where libre took any connection to the
+address.
 
 SPDX-License-Identifier: BSD-3-Clause
 
 diff --git a/include/re_sip.h b/include/re_sip.h
 --- a/include/re_sip.h
 +++ b/include/re_sip.h
-@@ -290,6 +290,13 @@ typedef void(sip_trace_h)(bool tx, enum sip_transp tp,
+@@ -290,6 +290,14 @@ typedef void(sip_trace_h)(bool tx, enum sip_transp tp,
  			  const uint8_t *pkt, size_t len, void *arg);
  typedef int (sip_uas_auth_h)(uint8_t *ha1, const struct pl *user,
  			     const char *realm, void *arg);
 +#define LIBRE_HAVE_SIP_TLSH 1
 +typedef int (sip_tls_h)(const struct sa *paddr, const char *host,
-+			const char *group, const char *auth, void *arg);
++			const char *group, const char *auth, bool auth_pq,
++			void *arg);
 +typedef int (sip_reqsend_h)(enum sip_transp tp, const struct sa *dst,
 +			    const char *host, const char *group,
-+			    const char *auth, const struct mbuf *mb,
-+			    void *arg);
++			    const char *auth, bool auth_pq,
++			    const struct mbuf *mb, void *arg);
  
  
  /* sip */
-@@ -306,6 +313,8 @@ int  sip_send_conn(struct sip *sip, void *sock, enum sip_transp tp,
+@@ -306,6 +314,8 @@ int  sip_send_conn(struct sip *sip, void *sock, enum sip_transp tp,
  		   const struct sa *dst, char *host, struct mbuf *mb,
  		   sip_conn_h *connh, void *arg);
  void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh);
@@ -48,31 +58,33 @@ diff --git a/include/re_sip.h b/include/re_sip.h
  
  
  /* transport */
-@@ -434,6 +443,8 @@ bool sip_msg_hdr_has_value(const struct sip_msg *msg, enum sip_hdrid id,
+@@ -434,6 +444,9 @@ bool sip_msg_hdr_has_value(const struct sip_msg *msg, enum sip_hdrid id,
  bool sip_msg_xhdr_has_value(const struct sip_msg *msg, const char *name,
  			    const char *value);
  struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg);
 +const char *sip_msg_tls_group(const struct sip_msg *msg);
 +const char *sip_msg_tls_auth(const struct sip_msg *msg);
++bool sip_msg_tls_auth_pq(const struct sip_msg *msg);
  void sip_msg_dump(const struct sip_msg *msg);
  
  int sip_addr_decode(struct sip_addr *addr, const struct pl *pl);
 diff --git a/include/re_tls.h b/include/re_tls.h
 --- a/include/re_tls.h
 +++ b/include/re_tls.h
-@@ -69,6 +69,8 @@ int tls_srtp_keyinfo(const struct tls_conn *tc, enum srtp_suite *suite,
+@@ -69,6 +69,9 @@ int tls_srtp_keyinfo(const struct tls_conn *tc, enum srtp_suite *suite,
  		     uint8_t *cli_key, size_t cli_key_size,
  		     uint8_t *srv_key, size_t srv_key_size);
  const char *tls_cipher_name(const struct tls_conn *tc);
 +const char *tls_group_name(const struct tls_conn *tc);
-+int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size);
++int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size,
++		  bool *mldsa);
  int tls_set_ciphers(struct tls *tls, const char *cipherv[], size_t count);
  int tls_set_verify_server(struct tls_conn *tc, const char *host);
  int tls_verify_client(struct tls_conn *tc);
 diff --git a/src/sip/sip.c b/src/sip/sip.c
 --- a/src/sip/sip.c
 +++ b/src/sip/sip.c
-@@ -308,6 +308,51 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh)
+@@ -308,6 +308,52 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh)
  }
  
  
@@ -82,9 +94,10 @@ diff --git a/src/sip/sip.c b/src/sip/sip.c
 + *
 + * @param sip   SIP stack instance
 + * @param tlsh  Handler: the peer's address, the host name the certificate
-+ *              was checked against, the key exchange group, and how the
-+ *              peer proved who it is (tls_peer_auth, NULL if it did not).
-+ *              A non-zero return closes the connection with that error.
++ *              was checked against, the key exchange group, how the peer
++ *              proved who it is (tls_peer_auth, NULL if it did not), and
++ *              whether it did so with ML-DSA alone. A non-zero return
++ *              closes the connection with that error.
 + * @param arg   Handler argument
 + */
 +void sip_set_tls_handler(struct sip *sip, sip_tls_h *tlsh, void *arg)
@@ -107,7 +120,7 @@ diff --git a/src/sip/sip.c b/src/sip/sip.c
 + *               connection's certificate was checked against (or NULL), its
 + *               key exchange group (NULL if none or not TLS), how its peer
 + *               proved who it is (tls_peer_auth; NULL if it did not, or
-+ *               not TLS), and the message. A non-zero return refuses it with that error;
++ *               not TLS), whether with ML-DSA alone, and the message. A non-zero return refuses it with that error;
 + *               nothing of it is sent.
 + * @param arg    Handler argument
 + */
@@ -141,16 +154,17 @@ diff --git a/src/sip/sip.h b/src/sip/sip.h
 diff --git a/src/sip/transp.c b/src/sip/transp.c
 --- a/src/sip/transp.c
 +++ b/src/sip/transp.c
-@@ -80,6 +80,8 @@ struct sip_conn {
+@@ -80,6 +80,9 @@ struct sip_conn {
  	struct tcp_conn *tc;
  	struct mbuf *mb;
  	struct sip *sip;
 +	char *host;
 +	char *auth;           /* tls_peer_auth, once the handshake is done */
++	bool auth_pq;         /* and the peer proved itself with ML-DSA alone */
  	uint32_t ka_interval;
  	bool established;
  
-@@ -100,6 +102,26 @@ struct sip_connqent {
+@@ -100,6 +103,26 @@ struct sip_connqent {
  static uint8_t crlfcrlf[4] = {0x0d, 0x0a, 0x0d, 0x0a};
  
  
@@ -158,7 +172,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
 +static int send_check(const struct sip *sip, enum sip_transp tp,
 +		      const struct sa *dst, const char *host,
 +		      const struct tls_conn *sc, const char *auth,
-+		      const struct mbuf *mb)
++		      bool auth_pq, const struct mbuf *mb)
 +{
 +	const char *group = NULL;
 +
@@ -169,15 +183,15 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
 +#else
 +	(void)sc;
 +#endif
-+	return sip->sendh(tp, dst, host, group, sc ? auth : NULL, mb,
-+			  sip->sendarg);
++	return sip->sendh(tp, dst, host, group, sc ? auth : NULL,
++			  sc && auth_pq, mb, sip->sendarg);
 +}
 +
 +
  static void internal_transport_handler(int err, void *arg)
  {
  	(void)err;
-@@ -137,6 +159,8 @@ static void conn_destructor(void *arg)
+@@ -137,6 +160,8 @@ static void conn_destructor(void *arg)
  	mem_deref(conn->tc);
  	mem_deref(conn->mb);
  	mem_deref(conn->websock_conn);
@@ -186,23 +200,61 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  }
  
  
-@@ -640,6 +664,27 @@ static void tcp_estab_handler(void *arg)
+@@ -222,8 +247,20 @@ static struct le *transp_apply_all(struct sip *sip, enum sip_transp tp, int af,
+ }
+ 
+ 
++/* a TLS connection opened for name have may carry a message for want */
++static bool host_ok(const char *have, const char *want)
++{
++	struct sa sa;
++
++	if (!have || !want)
++		return false;
++
++	return !str_casecmp(have, want) || !sa_set_str(&sa, want, 0);
++}
++
++
+ static struct sip_conn *conn_find(struct sip *sip, const struct sa *paddr,
+-				  bool secure)
++				  bool secure, const char *host)
+ {
+ 	struct le *le;
+ 
+@@ -242,6 +279,12 @@ static struct sip_conn *conn_find(struct sip *sip, const struct sa *paddr,
+ 		if (!sa_cmp(&conn->paddr, paddr, SA_ALL))
+ 			continue;
+ 
++		/* TLS: only a connection whose certificate was checked for
++		   the same name, or any to this address when an address was
++		   asked for; another name gets its own handshake */
++		if (secure && !host_ok(conn->host, host))
++			continue;
++
+ 		return conn;
+ 	}
+ 
+@@ -640,6 +683,30 @@ static void tcp_estab_handler(void *arg)
  	tcp_conn_local_get(conn->tc, &conn->laddr);
  #endif
  
 +#ifdef USE_TLS
-+	/* a TLS connection: how the peer proved who it is, kept for every
-+	   message on it, and the handler asked before anything is sent */
-+	if (conn->sc) {
++	/* a TLS connection we opened, its server's name checked: how the
++	   server proved who it is, kept for every message on it. Then the
++	   handler, asked before anything is sent */
++	if (conn->sc && conn->host) {
 +		char auth[256];
++		bool pq = false;
 +
-+		if (!tls_peer_auth(conn->sc, auth, sizeof(auth)))
-+			(void)str_dup(&conn->auth, auth);
++		if (!tls_peer_auth(conn->sc, auth, sizeof(auth), &pq) &&
++		    !str_dup(&conn->auth, auth))
++			conn->auth_pq = pq;
 +	}
 +	if (conn->sc && conn->sip->tlsh) {
 +		err = conn->sip->tlsh(&conn->paddr, conn->host,
 +				      tls_group_name(conn->sc), conn->auth,
-+				      conn->sip->tlsarg);
++				      conn->auth_pq, conn->sip->tlsarg);
 +		if (err) {
 +			conn_close(conn, err);
 +			mem_deref(conn);
@@ -214,7 +266,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  	conn->established = true;
  
  	le = list_head(&conn->ql);
-@@ -650,12 +695,18 @@ static void tcp_estab_handler(void *arg)
+@@ -650,12 +717,18 @@ static void tcp_estab_handler(void *arg)
  		bool qentp_set = qent->qentp ? true : false;
  		le = le->next;
  
@@ -227,7 +279,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
 +		err = send_check(conn->sip,
 +				 conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
 +				 &conn->paddr, conn->host, conn->sc,
-+				 conn->auth, qent->mb);
++				 conn->auth, conn->auth_pq, qent->mb);
 +		if (!err) {
 +			trace_send(conn->sip,
 +				   conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
@@ -239,21 +291,30 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			qent->transph(err, qent->arg);
  
-@@ -784,6 +835,13 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+@@ -776,7 +849,7 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+ 	(void) host;
+ #endif
+ 
+-	conn = conn_find(sip, dst, secure);
++	conn = conn_find(sip, dst, secure, host);
+ 	if (conn) {
+ 		if (connh)
+ 			err = connh(&conn->laddr, dst, mb, arg);
+@@ -784,6 +857,13 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
  		if (!conn->established)
  			goto enqueue;
  
-+		/* an existing connection, perhaps opened for another name,
-+		 * or by the far end: asked about again */
++		/* an existing connection for this name: asked about again */
 +		err = send_check(sip, secure ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
-+				 dst, conn->host, conn->sc, conn->auth, mb);
++				 dst, conn->host, conn->sc, conn->auth,
++				 conn->auth_pq, mb);
 +		if (err)
 +			return err;
 +
  		trace_send(sip,
  			   secure ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
  			   conn,
-@@ -873,6 +931,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+@@ -873,6 +953,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
  		}
  
  		err |= tls_set_verify_server(conn->sc, host);
@@ -262,7 +323,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			goto out;
  	}
-@@ -930,15 +990,19 @@ static void websock_estab_handler(void *arg)
+@@ -930,15 +1012,19 @@ static void websock_estab_handler(void *arg)
  		bool qentp_set = qent->qentp ? true : false;
  		le = le->next;
  
@@ -271,7 +332,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
 -			   conn,
 -			   &conn->paddr, qent->mb);
 +		err = send_check(conn->sip, conn->tp, &conn->paddr, NULL,
-+				 NULL, NULL, qent->mb);
++				 NULL, NULL, false, qent->mb);
 +		if (!err) {
 +			trace_send(conn->sip,
 +				   conn->tp,
@@ -290,52 +351,55 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			qent->transph(err, qent->arg);
  
-@@ -1035,6 +1099,10 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
+@@ -1035,6 +1121,10 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
  		if (!conn->established)
  			goto enqueue;
  
-+		err = send_check(sip, tp, dst, NULL, NULL, NULL, mb);
++		err = send_check(sip, tp, dst, NULL, NULL, NULL, false, mb);
 +		if (err)
 +			return err;
 +
  		trace_send(sip,
  			   secure ? SIP_TRANSP_WSS : SIP_TRANSP_WS,
  			   conn,
-@@ -1604,6 +1672,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1604,6 +1694,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  			sock = transp->sock;
  		}
  
-+		err = send_check(sip, tp, &dsttmp, NULL, NULL, NULL, mb);
++		err = send_check(sip, tp, &dsttmp, NULL, NULL, NULL, false,
++					 mb);
 +		if (err)
 +			return err;
 +
  		trace_send(sip, tp, sock, &dsttmp, mb);
  
  		err = udp_send(sock, &dsttmp, mb);
-@@ -1623,6 +1695,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1623,6 +1718,12 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  					return err;
  			}
  
 +			err = send_check(sip, tp, &dsttmp, conn->host,
-+					 conn->sc, conn->auth, mb);
++					 conn->sc, conn->auth, conn->auth_pq,
++					 mb);
 +			if (err)
 +				return err;
 +
  			trace_send(sip, tp, conn, &dsttmp, mb);
  
  			err = tcp_send(conn->tc, mb);
-@@ -1650,6 +1727,10 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1650,6 +1751,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  		conn = sock;
  		if (conn && conn->websock_conn) {
  
-+			err = send_check(sip, tp, &dsttmp, NULL, NULL, NULL, mb);
++			err = send_check(sip, tp, &dsttmp, NULL, NULL, NULL, false,
++					 mb);
 +			if (err)
 +				return err;
 +
  			trace_send(sip, tp, conn, &dsttmp, mb);
  
  			err = websock_send(conn->websock_conn, WEBSOCK_BIN,
-@@ -2011,6 +2092,47 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
+@@ -2011,6 +2117,64 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
  }
  
  
@@ -380,13 +444,30 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
 +}
 +
 +
++/**
++ * Say whether the peer of the TLS connection a SIP message came on proved
++ * who it is with ML-DSA alone (tls_peer_auth)
++ *
++ * @param msg SIP Message
++ *
++ * @return true if so; false if not, or not over TLS
++ */
++bool sip_msg_tls_auth_pq(const struct sip_msg *msg)
++{
++	if (!msg || !msg->sock || msg->tp != SIP_TRANSP_TLS)
++		return false;
++
++	return ((struct sip_conn *)msg->sock)->auth_pq;
++}
++
++
  int  sip_keepalive_tcp(struct sip_keepalive *ka, struct sip_conn *conn,
  		       uint32_t interval)
  {
 diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 --- a/src/tls/openssl/tls.c
 +++ b/src/tls/openssl/tls.c
-@@ -1178,6 +1178,157 @@ const char *tls_cipher_name(const struct tls_conn *tc)
+@@ -1178,6 +1178,207 @@ const char *tls_cipher_name(const struct tls_conn *tc)
  }
  
  
@@ -434,6 +515,9 @@ diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 +
 +		re_snprintf(buf, size, "ECDSA %s", nist ? nist : g);
 +	}
++	else if (EVP_PKEY_is_a(pk, "DSA")) {
++		re_snprintf(buf, size, "DSA-%d", EVP_PKEY_get_bits(pk));
++	}
 +	else if (EVP_PKEY_is_a(pk, "ED25519")) {
 +		re_snprintf(buf, size, "Ed25519");
 +	}
@@ -461,15 +545,7 @@ diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 +}
 +
 +
-+static bool mldsa_key(EVP_PKEY *pk)
-+{
-+	return pk && (EVP_PKEY_is_a(pk, "ML-DSA-44") ||
-+		      EVP_PKEY_is_a(pk, "ML-DSA-65") ||
-+		      EVP_PKEY_is_a(pk, "ML-DSA-87"));
-+}
-+
-+
-+static bool mldsa_sig_nid(int nid)
++static bool mldsa_nid(int nid)
 +{
 +#ifdef NID_ML_DSA_65
 +	return nid == NID_ML_DSA_44 || nid == NID_ML_DSA_65 ||
@@ -481,62 +557,117 @@ diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 +}
 +
 +
++/* the certificate's key is ML-DSA, by its algorithm's object identifier */
++static bool mldsa_spki(X509 *x)
++{
++	ASN1_OBJECT *alg = NULL;
++
++	if (!X509_PUBKEY_get0_param(&alg, NULL, NULL, NULL,
++				    X509_get_X509_PUBKEY(x)) || !alg)
++		return false;
++
++	return mldsa_nid(OBJ_obj2nid(alg));
++}
++
++
++/* the peer's handshake signature (CertificateVerify) is ML-DSA */
++static bool mldsa_handshake(SSL *ssl, const char **name)
++{
++	int nid = NID_undef;
++
++	*name = NULL;
++	(void)SSL_get0_peer_signature_name(ssl, name);
++	if (SSL_get_peer_signature_type_nid(ssl, &nid) && mldsa_nid(nid))
++		return true;
++
++	/* by its TLS name, matched whole */
++	return *name && (!strcmp(*name, "mldsa44") ||
++			 !strcmp(*name, "mldsa65") ||
++			 !strcmp(*name, "mldsa87"));
++}
++
++
 +/**
-+ * Describe how the peer of a TLS connection proved who it is: the key of
-+ * its certificate, then the other keys up the verified chain to the trusted
-+ * root ("ML-DSA-65", "ML-DSA-65 under ML-DSA-87", "RSA-2048 under ECDSA
-+ * P-256 and RSA-4096"). When every key is ML-DSA, a certificate signature
-+ * or a handshake signature that is not is named too ("... signed
++ * Describe how the peer of a TLS connection proved who it is, and say
++ * whether it did so with ML-DSA alone.
++ *
++ * The description, for the log: the key of its certificate, then the other
++ * keys up the verified chain to the trusted root ("ML-DSA-65", "ML-DSA-65
++ * under ML-DSA-87", "RSA-2048 under ECDSA P-256 and RSA-4096"), and any
++ * certificate or handshake signature that is not ML-DSA ("... signed
 + * sha256WithRSAEncryption", "... handshake ecdsa_secp256r1_sha256").
 + *
-+ * @param tc    TLS Connection, its handshake done
-+ * @param buf   Buffer for the description
-+ * @param size  Size of buf
++ * The decision, apart from the text: mldsa is true only when every key in
++ * the verified chain, every certificate's signature and the peer's
++ * handshake signature are ML-DSA, compared by object identifier.
 + *
-+ * @return 0 if success, ENOENT if the peer sent no certificate or its chain
-+ *         was not verified
++ * @param tc     TLS Connection, its handshake done, its peer's name checked
++ *               (tls_set_verify_server)
++ * @param buf    Buffer for the description
++ * @param size   Size of buf
++ * @param mldsa  Set to true if ML-DSA alone, else false
++ *
++ * @return 0 if success, ENOENT if the peer's certificate was not checked
++ *         (no certificate, verification off, or not verified)
 + */
-+int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size)
++int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size,
++		  bool *mldsa)
 +{
 +	STACK_OF(X509) *chain;
 +	const char *hs = NULL;
-+	char k[64];
-+	bool all_mldsa = true;
-+	int i, n, err = 0;
++	char names[8][64];
++	bool all = true, hs_ok;
++	int i, j, n, nn = 0, err = 0;
 +
-+	if (!tc || !tc->ssl || !buf || !size)
++	if (!tc || !tc->ssl || !tc->tls || !buf || !size || !mldsa)
 +		return EINVAL;
 +
++	*mldsa = false;
++	buf[0] = '\0';
 +	chain = SSL_get0_verified_chain(tc->ssl);
 +	n = chain ? sk_X509_num(chain) : 0;
-+	if (!n || SSL_get_verify_result(tc->ssl) != X509_V_OK)
++	if (!tc->tls->verify_server || !n ||
++	    SSL_get_verify_result(tc->ssl) != X509_V_OK)
 +		return ENOENT;
 +
-+	buf[0] = '\0';
++	/* the keys, each named once, leaf first */
 +	for (i = 0; i < n; i++) {
-+		EVP_PKEY *pk = X509_get0_pubkey(sk_X509_value(chain, i));
++		X509 *x = sk_X509_value(chain, i);
++		char k[64];
++		bool seen = false;
 +
-+		all_mldsa = all_mldsa && mldsa_key(pk);
-+		key_name(pk, k, sizeof(k));
-+		if (i && strstr(buf, k))
-+			continue;     /* named already */
++		all = all && mldsa_spki(x);
++		key_name(X509_get0_pubkey(x), k, sizeof(k));
++		for (j = 0; j < nn; j++)
++			seen = seen || !strcmp(names[j], k);
++		if (seen)
++			continue;
++		if (nn < (int)RE_ARRAY_SIZE(names))
++			str_ncpy(names[nn++], k, sizeof(names[0]));
 +		err |= append(buf, size, !i ? "" : strstr(buf, " under ") ?
 +			      " and " : " under ", k);
 +	}
-+	if (!all_mldsa)
-+		return err;   /* the keys say what is classical */
 +
++	/* the signatures: named when the keys alone do not say it */
 +	for (i = 0; i < n; i++) {
 +		int nid = X509_get_signature_nid(sk_X509_value(chain, i));
 +
-+		if (!mldsa_sig_nid(nid))
++		if (mldsa_nid(nid))
++			continue;
++		if (all)
 +			err |= append(buf, size, " signed ", nid != NID_undef ?
 +				      OBJ_nid2sn(nid) : "unknown");
++		all = false;
 +	}
-+	if (!SSL_get0_peer_signature_name(tc->ssl, &hs) || !hs ||
-+	    strncmp(hs, "mldsa", 5))
-+		err |= append(buf, size, " handshake ", hs ? hs : "unknown");
++	hs_ok = mldsa_handshake(tc->ssl, &hs);
++	if (!hs_ok) {
++		if (all)
++			err |= append(buf, size, " handshake ",
++				      hs ? hs : "unknown");
++		all = false;
++	}
 +
++	*mldsa = all && !err;
 +	return err;
 +}
 +
@@ -547,7 +678,7 @@ diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 diff --git a/src/tls/stub.c b/src/tls/stub.c
 --- a/src/tls/stub.c
 +++ b/src/tls/stub.c
-@@ -184,6 +184,22 @@ const char *tls_cipher_name(const struct tls_conn *tc)
+@@ -184,6 +184,25 @@ const char *tls_cipher_name(const struct tls_conn *tc)
  }
  
  
@@ -558,11 +689,14 @@ diff --git a/src/tls/stub.c b/src/tls/stub.c
 +}
 +
 +
-+int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size)
++int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size,
++		  bool *mldsa)
 +{
 +	(void)tc;
 +	(void)buf;
 +	(void)size;
++	if (mldsa)
++		*mldsa = false;
 +	return ENOSYS;
 +}
 +

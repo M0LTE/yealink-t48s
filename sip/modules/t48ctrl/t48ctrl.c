@@ -229,7 +229,8 @@ static bool client_send(struct client *c, const struct odict *od)
 /* the TLS connection a registration or call came over, if it did: its key
  * exchange, how its server proved who it is, and whether both are
  * post-quantum */
-static int add_tls(struct odict *od, const char *group, const char *auth)
+static int add_tls(struct odict *od, const char *group, const char *auth,
+		   bool auth_pq)
 {
 	int err;
 
@@ -239,7 +240,7 @@ static int add_tls(struct odict *od, const char *group, const char *auth)
 	if (auth)
 		err |= odict_entry_add(od, "tlsauth", ODICT_STRING, auth);
 	err |= odict_entry_add(od, "tlspq", ODICT_BOOL,
-			       t48pq_safe(group, auth));
+			       t48pq_safe(group, auth_pq));
 	return err;
 }
 
@@ -273,7 +274,8 @@ static int add_call(struct odict *od, const struct call *call)
 				  stream_is_secure(audio_strm(call_audio(call))));
 
 	err |= add_e2e(od, call);
-	return err | add_tls(od, call_tls_group(call), call_tls_auth(call));
+	return err | add_tls(od, call_tls_group(call), call_tls_auth(call),
+			     call_tls_auth_pq(call));
 }
 
 
@@ -323,12 +325,14 @@ static bool sync_one(struct client *c, struct ua *ua, struct call *call,
 				       stream_is_secure(
 					       audio_strm(call_audio(call))));
 		err |= add_e2e(od, call);
-		err |= add_tls(od, call_tls_group(call), call_tls_auth(call));
+		err |= add_tls(od, call_tls_group(call), call_tls_auth(call),
+			       call_tls_auth_pq(call));
 	}
 	else {
 		const struct regwhy *w = regwhy_of(ua, false);
 
-		err |= add_tls(od, ua_tls_group(ua), ua_tls_auth(ua));
+		err |= add_tls(od, ua_tls_group(ua), ua_tls_auth(ua),
+			       ua_tls_auth_pq(ua));
 		if (w && !strcmp(type, "REGISTER_FAIL") && w->why[0])
 			err |= odict_entry_add(od, "param", ODICT_STRING,
 					       w->why);
@@ -672,7 +676,8 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 	     add_call(od, bevent_get_call(event))) ||
 	    (ev == BEVENT_REGISTER_OK &&
 	     add_tls(od, ua_tls_group(bevent_get_ua(event)),
-		     ua_tls_auth(bevent_get_ua(event))))) {
+		     ua_tls_auth(bevent_get_ua(event)),
+		     ua_tls_auth_pq(bevent_get_ua(event))))) {
 		warning("t48ctrl: cannot encode an event\n");
 		mem_deref(od);
 		return;

@@ -21,7 +21,7 @@ diff --git a/include/re_tls.h b/include/re_tls.h
  };
  
  enum tls_fingerprint {
-@@ -140,3 +140,4 @@ struct evp_pkey_st;
+@@ -141,3 +141,4 @@ struct evp_pkey_st;
  int tls_set_certificate_openssl(struct tls *tls, struct x509_st *cert,
  				struct evp_pkey_st *pkey, bool up_ref);
  int tls_add_certf(struct tls *tls, const char *certf, const char *host);
@@ -29,7 +29,7 @@ diff --git a/include/re_tls.h b/include/re_tls.h
 diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 --- a/src/tls/openssl/tls.c
 +++ b/src/tls/openssl/tls.c
-@@ -1329,6 +1329,21 @@ int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size)
+@@ -1379,6 +1379,21 @@ int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size,
  }
  
  

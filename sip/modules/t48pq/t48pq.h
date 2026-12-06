@@ -9,11 +9,11 @@
  *    TLS 1.3, so a TLS 1.2 connection never counts.
  *  - The server proved who it is with ML-DSA alone: its key, its handshake
  *    signature and every key and signature up the verified chain to the
- *    root. libre describes that (tls_peer_auth, sip/patches/re-0003) as the
- *    keys' names joined by "under" and "and", with any certificate or
- *    handshake signature that is not ML-DSA after "signed" or "handshake";
- *    so it counts only when every word but the joining ones names ML-DSA.
- *    No description (no certificate, or one not verified) never counts.
+ *    root. libre decides that by object identifier and says so beside its
+ *    description of the chain (tls_peer_auth, sip/patches/re-0003); the
+ *    description is for the log and refusals only, never parsed here. No
+ *    verified certificate (a connection the far end opened, or one not
+ *    checked against the server's name) never counts.
  *
  * With SDES the call's SRTP keys travel inside this connection: whoever can
  * forge the server's certificate gets them, so a classical signature
@@ -46,34 +46,9 @@ static inline bool t48pq_group_safe(const char *g)
 }
 
 
-/* every algorithm in a tls_peer_auth description is ML-DSA */
-static inline bool t48pq_auth_safe(const char *a)
+static inline bool t48pq_safe(const char *group, bool auth_pq)
 {
-	bool any = false;
-
-	while (a && *a) {
-		size_t n;
-
-		while (*a == ' ')
-			a++;
-		n = strcspn(a, " ");
-		if (!n)
-			break;
-		if (!((n == 5 && !strncmp(a, "under", 5)) ||
-		      (n == 3 && !strncmp(a, "and", 3)))) {
-			if (n <= 7 || strncmp(a, "ML-DSA-", 7))
-				return false;
-			any = true;
-		}
-		a += n;
-	}
-	return any;
-}
-
-
-static inline bool t48pq_safe(const char *group, const char *auth)
-{
-	return t48pq_group_safe(group) && t48pq_auth_safe(auth);
+	return t48pq_group_safe(group) && auth_pq;
 }
 
 

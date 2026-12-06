@@ -21,15 +21,17 @@
 #      the hold never reaches the far end
 #   2. classic server (an ML-DSA chain, so the key exchange alone decides):
 #      the log names the group used; mode off as before; quantum-safe only refused before
-#      any SIP is sent, a late client told why, a call out refused; and an
-#      account on a connection another account opened for another name is
-#      still held to it
+#      any SIP is sent, a late client told why, a call out refused; two
+#      accounts under two names at one address get a connection and a
+#      check each; a certificate for one name only: the other account's own
+#      handshake fails its name check
 #   3. TLS 1.2 only; secp384r1 only (a retry, classic); SecP256r1MLKEM768
 #      only (a retry, post-quantum, with OpenSSL 4.1)
 #   4. quantum-safe only with UDP, TCP or DTLS-SRTP: the account is not used
 #   5. a post-quantum key exchange, but the server's chain not all ML-DSA:
 #      RSA under P-256, P-384 alone, an ML-DSA leaf under an RSA
-#      intermediate. Not quantum-safe, and logged as what it is; quantum-safe
+#      intermediate, under a DSA root, and under a DSA intermediate with an
+#      ML-DSA root. Not quantum-safe, and logged as what it is; quantum-safe
 #      only refused before any SIP is sent; a call with mode off is not
 #      shown quantum-safe
 #
@@ -65,13 +67,14 @@ root() {
         -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null
     mkdir -p certs && cp $1.pem certs/test-$1.pem
 }
-# issue NAME KEY ISSUER ca|leaf: a certificate signed by ISSUER's key
+# issue NAME KEY ISSUER ca|leaf [SAN]: a certificate signed by ISSUER's key, a
+# leaf for sip.test and alias.test unless SAN says otherwise
 issue() {
     openssl req -newkey $2 -nodes -keyout $1.key -out $1.csr -subj "/CN=$1" 2>/dev/null
     if [ $4 = ca ]; then
         printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n' > $1.ext
     else
-        printf 'subjectAltName=DNS:sip.test,DNS:alias.test\nextendedKeyUsage=serverAuth\n' > $1.ext
+        printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "${5:-DNS:sip.test,DNS:alias.test}" > $1.ext
     fi
     openssl x509 -req -in $1.csr -CA $3.pem -CAkey $3.key -CAcreateserial -days 2 \
         -extfile $1.ext -out $1.pem 2>/dev/null
@@ -81,6 +84,9 @@ issue() {
 #   rsa    RSA-2048 leaf under a P-256 root, as most providers
 #   p384   P-384 leaf under a P-384 root: a stopgap, not quantum-safe
 #   mixed  ML-DSA-65 leaf under an RSA-3072 intermediate under the ML-DSA-87 root
+#   dsaroot   ML-DSA-65 leaf under a DSA-2048 root
+#   dsaint    ML-DSA-65 leaf under a DSA-2048 intermediate under the ML-DSA-87 root
+#   onename   the mldsa chain, its leaf for sip.test only
 root mldsa-root ML-DSA-87
 issue mldsa-int ML-DSA-65 mldsa-root ca
 issue mldsa-leaf ML-DSA-65 mldsa-int leaf
@@ -94,6 +100,15 @@ cp p384-leaf.pem p384.crt && cp p384-leaf.key p384.key
 issue rsa-int rsa:3072 mldsa-root ca
 issue mixed-leaf ML-DSA-65 rsa-int leaf
 cat mixed-leaf.pem rsa-int.pem > mixed.crt && cp mixed-leaf.key mixed.key
+openssl genpkey -genparam -algorithm DSA -pkeyopt dsa_paramgen_bits:2048 -out dsa.param 2>/dev/null
+root dsa-root dsa:dsa.param
+issue dsaroot-leaf ML-DSA-65 dsa-root leaf
+cp dsaroot-leaf.pem dsaroot.crt && cp dsaroot-leaf.key dsaroot.key
+issue dsa-int dsa:dsa.param mldsa-root ca
+issue dsaint-leaf ML-DSA-65 dsa-int leaf
+cat dsaint-leaf.pem dsa-int.pem > dsaint.crt && cp dsaint-leaf.key dsaint.key
+issue onename-leaf ML-DSA-65 mldsa-int leaf DNS:sip.test
+cat onename-leaf.pem mldsa-int.pem > onename.crt && cp onename-leaf.key onename.key
 # the server's TLS, narrowed: OpenSSL's own config, read by Kamailio's TLS module
 for g in classic:x25519:secp256r1 p384:secp384r1 p256mlkem:SecP256r1MLKEM768; do
     printf 'openssl_conf = conf\n[conf]\nssl_conf = ssl\n[ssl]\nsystem_default = groups\n[groups]\nGroups = %s\n' \
@@ -309,8 +324,22 @@ settle dave 2
 rd=$(regline dave sip:dave@alias.test); re=$(regline dave sip:erin@sip.test)
 echo "  dave: $rd"; echo "  erin: $re"
 grep -h "t48pq: " $W/dave/log | head -4 | sed 's/^/  log: /'
-check "a connection shared by address is still asked about for each account" \
-    '[ "$rd" = "1 x25519 False -" ] && [ "${re%% *}" = 0 ] && [ "$(seen dave "TLS to")" = 1 ] && ! grep -q "REGISTER erin" $W/kamailio.log'
+check "two names at one address: a connection and a check each, and the quantum-safe only one refused" \
+    '[ "$rd" = "1 x25519 False -" ] && [ "${re%% *}" = 0 ] && [ "$(seen dave "TLS to alias.test")" = 1 ] && [ "$(seen dave "TLS to sip.test")" = 1 ] && ! grep -q "REGISTER erin" $W/kamailio.log'
+stop
+kam_stop
+echo "-- a post-quantum server whose certificate names sip.test only: dave@sip.test (quantum-safe only), erin@alias.test (mode off)"
+CHAIN=onename kam_start pq
+prepare dave "$HOST_BARESIP" 5097 440
+account $W/dave/sip dave sip.test tls compulsory on
+account $W/dave/sip2 erin alias.test tls compulsory off
+start dave
+settle dave 2
+rd=$(regline dave sip:dave@sip.test); re=$(regline dave sip:erin@alias.test)
+echo "  dave: $rd"; echo "  erin: $re"
+grep -h "t48pq: TLS\|TLS.*certificate\|alias.test" $W/dave/log | sort -u | head -4 | sed 's/^/  log: /'
+check "a certificate for one name: that account quantum-safe, the other gets its own handshake, which fails its name check" \
+    '[ "$rd" = "1 X25519MLKEM768 True -" ] && [ "${re%% *}" = 0 ] && [ "$(seen dave "TLS to alias.test")" = 0 ] && ! grep -q "REGISTER erin" $W/kamailio.log'
 stop
 kam_stop
 
@@ -351,7 +380,8 @@ done
 kam_stop
 
 echo "== 5. a post-quantum key exchange, a server chain that is not all ML-DSA"
-for c in "rsa|RSA-2048 under ECDSA P-256" "p384|ECDSA P-384" "mixed|ML-DSA-65 under RSA-3072 and ML-DSA-87"; do
+for c in "rsa|RSA-2048 under ECDSA P-256" "p384|ECDSA P-384" "mixed|ML-DSA-65 under RSA-3072 and ML-DSA-87" \
+         "dsaroot|ML-DSA-65 under DSA-2048" "dsaint|ML-DSA-65 under DSA-2048 and ML-DSA-87"; do
     chain=${c%%|*}; desc=${c#*|}
     CHAIN=$chain kam_start pq
     instance alice "$HOST_BARESIP" 5091 440 tls compulsory off

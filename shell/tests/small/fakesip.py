@@ -93,8 +93,8 @@ while True:
                     aors.append(words[1])
                     send(c, event=True, type="REGISTER_OK", accountaor=words[1], param="200 OK")
                 elif words and words[0] == "tls":
-                    # how the server proved who it is: ML-DSA-65 unless named; quantum-safe only
-                    # when every algorithm in it is ML-DSA, as t48pq.h
+                    # how the server proved who it is: ML-DSA-65 unless named; tlspq when every
+                    # key named is ML-DSA, standing in for libre's own decision
                     auth = " ".join(words[2:]) or "ML-DSA-65"
                     algs = [w for w in auth.split() if w not in ("under", "and")]
                     tls = dict(tlsgroup=words[1], tlsauth=auth,

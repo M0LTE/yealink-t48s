@@ -3,13 +3,14 @@ SRTP mode that sends nothing until SRTP is up, for quantum-safe calls,
 docs/sip.md#quantum-safe.
 
 Each registration keeps the key exchange group of the TLS connection its
-last 2xx came on and how its server proved who it is (sip_msg_tls_group
-and sip_msg_tls_auth, sip/patches/re-0003), dropped when it fails;
-ua_tls_group and ua_tls_auth give them for a working registration of the
-account. Each call keeps the same of the connection it was set up over
-(the INVITE in, the 2xx to ours) as it was then: call_tls_group and
-call_tls_auth, and call_set_tls_group when its keys have since gone over
-another.
+last 2xx came on, how its server proved who it is and whether with ML-DSA
+alone (sip_msg_tls_group, sip_msg_tls_auth and sip_msg_tls_auth_pq,
+sip/patches/re-0003), dropped when it fails; ua_tls_group, ua_tls_auth and
+ua_tls_auth_pq give them for a working registration of the account. Each
+call keeps the same of the connection it was set up over (the INVITE in,
+the 2xx to ours) as it was then: call_tls_group, call_tls_auth and
+call_tls_auth_pq, and call_set_tls_group when its keys have since gone
+over another.
 
 The srtp module gets a fourth mode, srtp-pq: srtp-mand (RTP/SAVP) with
 wait_secure, so no audio is sent before SRTP is up. srtp-mand sends plain
@@ -22,23 +23,25 @@ SPDX-License-Identifier: BSD-3-Clause
 diff --git a/include/baresip.h b/include/baresip.h
 --- a/include/baresip.h
 +++ b/include/baresip.h
-@@ -289,6 +289,10 @@ struct call  *call_find_id_pl(const struct list *calls, const struct pl *id);
+@@ -289,6 +289,11 @@ struct call  *call_find_id_pl(const struct list *calls, const struct pl *id);
  void call_set_current(struct list *calls, struct call *call);
  const struct list *call_get_custom_hdrs(const struct call *call);
  const struct sip_msg *call_setup_msg(const struct call *call);
 +const char *call_tls_group(const struct call *call);
 +const char *call_tls_auth(const struct call *call);
++bool call_tls_auth_pq(const struct call *call);
 +void call_set_tls_group(struct call *call, const char *group,
-+			const char *auth);
++			const char *auth, bool auth_pq);
  struct sipsess *call_sipsess(const struct call *call);
  void call_set_custom_hdrs(struct call *call, const struct list *hdrs);
  void call_set_media_direction(struct call *call, enum sdp_dir a,
-@@ -994,6 +998,8 @@ int  ua_fallback(struct ua *ua);
+@@ -994,6 +999,9 @@ int  ua_fallback(struct ua *ua);
  void ua_unregister(struct ua *ua);
  void ua_stop_register(struct ua *ua);
  bool ua_isregistered(const struct ua *ua);
 +const char *ua_tls_group(const struct ua *ua);
 +const char *ua_tls_auth(const struct ua *ua);
++bool ua_tls_auth_pq(const struct ua *ua);
  bool ua_regfailed(const struct ua *ua);
  unsigned ua_destroy(struct ua *ua);
  void ua_pub_gruu_set(struct ua *ua, const struct pl *pval);
@@ -84,16 +87,17 @@ diff --git a/modules/srtp/srtp.c b/modules/srtp/srtp.c
 diff --git a/src/call.c b/src/call.c
 --- a/src/call.c
 +++ b/src/call.c
-@@ -64,6 +64,8 @@ struct call {
+@@ -64,6 +64,9 @@ struct call {
  	bool on_hold;             /**< True if call is on hold (local)      */
  	bool ans_queued;          /**< True if an (auto) answer is queued   */
  	const struct sip_msg *setup_msg; /**< INVITE in, or 2xx out (t48)   */
 +	char tls_group[40];       /**< TLS key exchange it came over (t48)  */
 +	char tls_auth[256];       /**< how that server proved itself (t48)  */
++	bool tls_auth_pq;         /**< with ML-DSA alone (t48)              */
  	bool progr_queued;        /**< True if a progress response is queued*/
  	struct mnat_sess *mnats;  /**< Media NAT session                    */
  	bool mnat_wait;           /**< Waiting for MNAT to establish        */
-@@ -1041,6 +1043,61 @@ const struct list *call_get_custom_hdrs(const struct call *call)
+@@ -1041,6 +1044,77 @@ const struct list *call_get_custom_hdrs(const struct call *call)
   *
   * @return SIP message, or NULL
   */
@@ -125,14 +129,29 @@ diff --git a/src/call.c b/src/call.c
 +}
 +
 +
++/**
++ * Whether the peer of that connection proved who it is with ML-DSA alone
++ * (sip_msg_tls_auth_pq)
++ *
++ * @param call Call object
++ *
++ * @return true if so
++ */
++bool call_tls_auth_pq(const struct call *call)
++{
++	return call && call->tls_auth_pq;
++}
++
++
 +/* the TLS connection a call was set up over, or its keys went over */
-+static void set_tls(struct call *call, const char *group, const char *auth)
++static void set_tls(struct call *call, const char *group, const char *auth,
++		    bool auth_pq)
 +{
 +	str_ncpy(call->tls_group, group ? group : "",
 +		 sizeof(call->tls_group));
-+	/* a description too long to keep is no description: never cut */
-+	str_ncpy(call->tls_auth, auth && strlen(auth) < sizeof(call->tls_auth)
-+		 ? auth : "", sizeof(call->tls_auth));
++	/* a description too long to keep is cut: it is for the log */
++	str_ncpy(call->tls_auth, auth ? auth : "", sizeof(call->tls_auth));
++	call->tls_auth_pq = group && auth_pq;
 +}
 +
 +
@@ -140,62 +159,67 @@ diff --git a/src/call.c b/src/call.c
 + * Say the call's keys have since gone over another connection: its key
 + * exchange and how its peer proved who it is, or NULL for none (not TLS)
 + *
-+ * @param call  Call object
-+ * @param group The group's name, or NULL
-+ * @param auth  The peer's sip_msg_tls_auth description, or NULL
++ * @param call    Call object
++ * @param group   The group's name, or NULL
++ * @param auth    The peer's sip_msg_tls_auth description, or NULL
++ * @param auth_pq The peer's sip_msg_tls_auth_pq
 + */
 +void call_set_tls_group(struct call *call, const char *group,
-+			const char *auth)
++			const char *auth, bool auth_pq)
 +{
 +	if (call)
-+		set_tls(call, group, auth);
++		set_tls(call, group, auth, auth_pq);
 +}
 +
 +
  const struct sip_msg *call_setup_msg(const struct call *call)
  {
  	return call ? call->setup_msg : NULL;
-@@ -2112,6 +2169,7 @@ static void sipsess_estab_handler(const struct sip_msg *msg, void *arg)
+@@ -2112,6 +2186,8 @@ static void sipsess_estab_handler(const struct sip_msg *msg, void *arg)
  	if (call->outgoing) {
  		mem_deref((void *)call->setup_msg);
  		call->setup_msg = mem_ref((void *)msg);
-+		set_tls(call, sip_msg_tls_group(msg), sip_msg_tls_auth(msg));
++		set_tls(call, sip_msg_tls_group(msg), sip_msg_tls_auth(msg),
++		sip_msg_tls_auth_pq(msg));
  	}
  
  	set_state(call, CALL_STATE_ESTABLISHED);
-@@ -2471,6 +2529,7 @@ int call_accept(struct call *call, struct sipsess_sock *sess_sock,
+@@ -2471,6 +2547,8 @@ int call_accept(struct call *call, struct sipsess_sock *sess_sock,
  
  	call->outgoing = false;
  	call->setup_msg = mem_ref((void *)msg);
-+	set_tls(call, sip_msg_tls_group(msg), sip_msg_tls_auth(msg));
++	set_tls(call, sip_msg_tls_group(msg), sip_msg_tls_auth(msg),
++		sip_msg_tls_auth_pq(msg));
  	if (pl_isset(&msg->from.dname)) {
  		err = pl_strdup(&call->peer_name, &msg->from.dname);
  		if (err)
 diff --git a/src/core.h b/src/core.h
 --- a/src/core.h
 +++ b/src/core.h
-@@ -232,6 +232,8 @@ int  reg_register(struct reg *reg, const char *reg_uri,
+@@ -232,6 +232,9 @@ int  reg_register(struct reg *reg, const char *reg_uri,
  void reg_unregister(struct reg *reg);
  void reg_stop(struct reg *reg);
  bool reg_isok(const struct reg *reg);
 +const char *reg_tls_group(const struct reg *reg);
 +const char *reg_tls_auth(const struct reg *reg);
++bool reg_tls_auth_pq(const struct reg *reg);
  bool reg_failed(const struct reg *reg);
  int  reg_refresh(struct reg *reg);
  int  reg_debug(struct re_printf *pf, const struct reg *reg);
 diff --git a/src/reg.c b/src/reg.c
 --- a/src/reg.c
 +++ b/src/reg.c
-@@ -20,6 +20,8 @@ struct reg {
+@@ -20,6 +20,9 @@ struct reg {
  	/* status: */
  	uint16_t scode;              /**< Registration status code           */
  	char *srv;                   /**< SIP Server id                      */
 +	char *tls_group;             /**< TLS key exchange of the last 2xx   */
 +	char *tls_auth;              /**< how that server proved itself      */
++	bool tls_auth_pq;            /**< with ML-DSA alone                  */
  	int af;                      /**< Cached address family for SIP conn */
  
  	struct list custom_hdrs;     /**< List of custom headers if any      */
-@@ -33,6 +35,8 @@ static void destructor(void *arg)
+@@ -33,6 +36,8 @@ static void destructor(void *arg)
  	list_unlink(&reg->le);
  	mem_deref(reg->sipreg);
  	mem_deref(reg->srv);
@@ -204,7 +228,7 @@ diff --git a/src/reg.c b/src/reg.c
  
  	list_flush(&reg->custom_hdrs);
  }
-@@ -118,6 +122,8 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
+@@ -118,6 +123,8 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
  				account_aor(acc), prio, err);
  
  		reg->scode = 999;
@@ -213,7 +237,7 @@ diff --git a/src/reg.c b/src/reg.c
  
  		bevent_ua_emit(evfail, reg->ua, "%m", err);
  		return;
-@@ -135,6 +141,17 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
+@@ -135,6 +142,18 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
  
  		reg->paddr = msg->src;
  
@@ -227,11 +251,12 @@ diff --git a/src/reg.c b/src/reg.c
 +		if (sip_msg_tls_auth(msg))
 +			(void)str_dup(&reg->tls_auth,
 +				      sip_msg_tls_auth(msg));
++		reg->tls_auth_pq = sip_msg_tls_auth_pq(msg);
 +
  		n_bindings = sip_msg_hdr_count(msg, SIP_HDR_CONTACT);
  		reg->af    = sipmsg_af(msg);
  
-@@ -171,6 +188,8 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
+@@ -171,6 +190,8 @@ static void register_handler(int err, const struct sip_msg *msg, void *arg)
  				prio, msg->scode, &msg->reason, reg->srv);
  
  		reg->scode = msg->scode;
@@ -240,7 +265,7 @@ diff --git a/src/reg.c b/src/reg.c
  
  		bevent_ua_emit(evfail, reg->ua,
  			       "%u %r", msg->scode, &msg->reason);
-@@ -308,6 +327,18 @@ bool reg_isok(const struct reg *reg)
+@@ -308,6 +329,24 @@ bool reg_isok(const struct reg *reg)
  }
  
  
@@ -256,13 +281,19 @@ diff --git a/src/reg.c b/src/reg.c
 +}
 +
 +
++bool reg_tls_auth_pq(const struct reg *reg)
++{
++	return reg_isok(reg) && reg->tls_group && reg->tls_auth_pq;
++}
++
++
  /* send a REGISTER now on the same registration; ENOENT if there is none
   * (never started, or stopped) */
  int reg_refresh(struct reg *reg)
 diff --git a/src/ua.c b/src/ua.c
 --- a/src/ua.c
 +++ b/src/ua.c
-@@ -387,6 +387,58 @@ bool ua_isregistered(const struct ua *ua)
+@@ -387,6 +387,83 @@ bool ua_isregistered(const struct ua *ua)
  }
  
  
@@ -315,6 +346,31 @@ diff --git a/src/ua.c b/src/ua.c
 +	}
 +
 +	return NULL;
++}
++
++
++/**
++ * Whether the server of that registration (ua_tls_group) proved who it is
++ * with ML-DSA alone
++ *
++ * @param ua User-Agent
++ *
++ * @return true if so
++ */
++bool ua_tls_auth_pq(const struct ua *ua)
++{
++	struct le *le;
++
++	if (!ua)
++		return false;
++
++	for (le = ua->regl.head; le; le = le->next) {
++
++		if (reg_tls_group(le->data))
++			return reg_tls_auth_pq(le->data);
++	}
++
++	return false;
 +}
 +
 +

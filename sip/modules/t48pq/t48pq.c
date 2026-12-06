@@ -343,9 +343,10 @@ static void refuse_call(struct call *call, const char *why)
 /* the key exchange and server authentication of each TLS connection, for
  * the log, and what is classical when it is not quantum-safe */
 static int tls_handler(const struct sa *paddr, const char *host,
-		       const char *group, const char *auth, void *arg)
+		       const char *group, const char *auth, bool auth_pq,
+		       void *arg)
 {
-	bool kx = t48pq_group_safe(group), au = t48pq_auth_safe(auth);
+	bool kx = t48pq_group_safe(group), au = auth_pq;
 	/* no certificate at all says so itself */
 	const char *what = !kx && !au && auth ?
 		": classical key exchange and server authentication" :
@@ -369,7 +370,7 @@ static int tls_handler(const struct sa *paddr, const char *host,
 /* every message, just before it goes */
 static int send_handler(enum sip_transp tp, const struct sa *dst,
 			const char *host, const char *group, const char *auth,
-			const struct mbuf *mb, void *arg)
+			bool auth_pq, const struct mbuf *mb, void *arg)
 {
 	const char *p = (const char *)mbuf_buf(mb);
 	size_t n = mbuf_get_left(mb);
@@ -389,13 +390,13 @@ static int send_handler(enum sip_transp tp, const struct sa *dst,
 		/* a call that showed quantum-safe sends its keys over a path
 		 * that is not: it no longer is (mode off: it still goes) */
 		if (call && keys &&
-		    t48pq_safe(call_tls_group(call), call_tls_auth(call)) &&
-		    !(tls && t48pq_safe(group, auth))) {
+		    t48pq_safe(call_tls_group(call), call_tls_auth_pq(call)) &&
+		    !(tls && t48pq_safe(group, auth_pq))) {
 			warning("t48pq: %s: call %s is no longer quantum-safe:"
 				" keys over %s\n", account_aor(ua_account(ua)),
 				call_peeruri(call), why);
 			call_set_tls_group(call, tls ? group : NULL,
-					   tls ? auth : NULL);
+					   tls ? auth : NULL, tls && auth_pq);
 			module_event("t48pq", "unsafe", ua, call, "%s", why);
 		}
 		return 0;
@@ -409,7 +410,7 @@ static int send_handler(enum sip_transp tp, const struct sa *dst,
 	if (!keys && (!pl_strcmp(&met, "BYE") || !pl_strcmp(&met, "ACK") ||
 		      !pl_strcmp(&met, "CANCEL")))
 		return 0;
-	if (tls && t48pq_safe(group, auth))
+	if (tls && t48pq_safe(group, auth_pq))
 		return 0;
 	warning("t48pq: %s: %s%r to %s (%J) refused: %s, not quantum-safe\n",
 		account_aor(ua_account(ua)), resp ? "response " : "", &met,
@@ -487,7 +488,7 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 			return;
 		if (!group)
 			why = "no TLS";
-		else if (!t48pq_safe(group, auth))
+		else if (!t48pq_safe(group, sip_msg_tls_auth_pq(msg)))
 			why = t48pq_why(group, auth, buf, sizeof(buf));
 		else if (!media_ok(ua))
 			why = media_why(ua);
@@ -559,7 +560,7 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		auth = call_tls_auth(call);
 		if (!group)
 			refuse_call(call, "no TLS");
-		else if (!t48pq_safe(group, auth))
+		else if (!t48pq_safe(group, call_tls_auth_pq(call)))
 			refuse_call(call, t48pq_why(group, auth, buf,
 						    sizeof(buf)));
 		else if (!media_ok(ua))

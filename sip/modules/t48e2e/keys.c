@@ -221,9 +221,10 @@ int keys_ephemeral_mldsa(EVP_PKEY **key, X509 **cert)
 
 /* a P-384 key and certificate, made at each start, for far ends that are
  * not phones like this one: DTLS 1.2 has no ML-DSA, and other DTLS-SRTP
- * stacks read one fingerprint. P-384, not P-256: a stopgap against an
- * attacker on 256-bit curves (docs/e2e.md), and taken by baresip, Chrome
- * (BoringSSL) and Firefox (NSS) alike */
+ * stacks read one fingerprint. P-384, not P-256: a stopgap if 256-bit curves
+ * are weak (docs/e2e.md). baresip's dtls_srtp takes it (sip/test/e2e-test.sh);
+ * by their source, Chrome's WebRTC (BoringSSL's defaults) and Firefox (NSS's
+ * defaults) accept ecdsa_secp384r1_sha384, untried here */
 int keys_classic(EVP_PKEY **key, X509 **cert)
 {
 	EVP_PKEY *k = EVP_EC_gen("P-384");
