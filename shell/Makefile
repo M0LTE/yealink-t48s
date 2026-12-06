@@ -20,7 +20,20 @@ ifneq ($(T48_VERSION),)
 CFLAGS += -DT48_VERSION='"$(T48_VERSION)"'
 endif
 
+# Test hooks (T48_NOW, the simulator's clock, T48_NOSEED, T48_DNS_NAME) are compiled in only with
+# T48_TEST=1, which make check sets and Buildroot does not; a change of mode rebuilds
+ifneq ($(filter check,$(MAKECMDGOALS)),)
+T48_TEST := 1
+endif
+ifneq ($(T48_TEST),)
+CFLAGS += -DT48_TEST
+endif
+
 all: $(O)/t48-shell $(O)/t48-sim
+
+$(O)/.test-mode: FORCE
+	@mkdir -p $(O)
+	@echo "$(T48_TEST)" | cmp -s - $@ || echo "$(T48_TEST)" > $@
 
 # build ../libt48 unless LIB was given
 ifeq ($(origin LIB),file)
@@ -28,7 +41,7 @@ $(LIB): FORCE
 	$(MAKE) -C ../libt48 CC="$(CC)" O=$(O)
 endif
 
-$(O)/t48-shell: $(SRC) shell.h zones.h dialplan.h certs.h webcert.h names.h $(LIB)
+$(O)/t48-shell: $(SRC) shell.h zones.h dialplan.h certs.h webcert.h names.h $(LIB) $(O)/.test-mode
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $(SRC) $(LIB)
 

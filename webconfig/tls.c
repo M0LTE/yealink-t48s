@@ -10,6 +10,7 @@
  * (docs/sip.md#quantum-safe has why). The certificate is whatever is
  * installed: ML-DSA from the phone's own ACME requests, anything uploaded.
  */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -83,22 +84,26 @@ int tls_load(const char *dir)
     changed |= file_changed(chain, 0);
     changed |= file_changed(key, 1);
     if (!changed) return server != NULL;
-    if (server) { SSL_CTX_free(server); server = NULL; }
-    broken = 0;
-    if (!real[0] || seen[0].size < 0 || seen[1].size < 0) return 0;   /* nothing installed: plain HTTP, as before */
-    broken = 1;
+    if (!real[0] || seen[0].size < 0 || seen[1].size < 0) {   /* nothing installed: plain HTTP, as before */
+        if (server) { SSL_CTX_free(server); server = NULL; }
+        broken = 0;
+        return 0;
+    }
 
+    /* the new one is made whole before it replaces the old, which stays if it cannot be */
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
-    if (!ctx) { logmsg("https: %s", tls_error()); return 0; }
+    if (!ctx) { logmsg("https: %s", tls_error()); broken = !server; return server != NULL; }
     SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
     SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
     SSL_CTX_set_options(ctx, SSL_OP_CIPHER_SERVER_PREFERENCE | SSL_OP_NO_RENEGOTIATION);
     if (SSL_CTX_set1_groups_list(ctx, SERVER_GROUPS) != 1 || SSL_CTX_use_certificate_chain_file(ctx, chain) != 1 ||
         SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) != 1 || SSL_CTX_check_private_key(ctx) != 1) {
-        logmsg("https: certificate not used: %s", tls_error());
+        logmsg("https: certificate not used: %s%s", tls_error(), server ? "; the one before stays" : "");
         SSL_CTX_free(ctx);
-        return 0;
+        broken = !server;
+        return server != NULL;
     }
+    if (server) SSL_CTX_free(server);
     server = ctx;
     broken = 0;
     logmsg("https: certificate loaded");
@@ -204,16 +209,6 @@ static int write_file(const char *path, BIO *b, int mode)
     return close(fd);
 }
 
-/* the folder "current" named until now, to take away once it is no longer named */
-static void old_generation(const char *dir, char *out, size_t n)
-{
-    char link[400], t[200];
-    snprintf(link, sizeof link, "%s/%s", dir, WEBCERT_CURRENT);
-    ssize_t k = readlink(link, t, sizeof t - 1);
-    out[0] = 0;
-    if (k > 0 && (t[k] = 0, !strchr(t, '/'))) snprintf(out, n, "%s/%s", dir, t);
-}
-
 static void remove_generation(const char *gen)
 {
     char p[460];
@@ -228,7 +223,7 @@ static void remove_generation(const char *gen)
 int tls_store(const char *dir, STACK_OF(X509) *chain, EVP_PKEY *key, const char *source, const char *directory, long long tried,
               const char **why)
 {
-    char name[64], gen[400], p[460], link[400], tmp[410], old[400];
+    char name[64], gen[400], p[460], link[400], tmp[410];
     BIO *kb = BIO_new(BIO_s_mem()), *cb = BIO_new(BIO_s_mem());
     int ok = kb && cb;
     *why = "out of memory";
@@ -237,7 +232,6 @@ int tls_store(const char *dir, STACK_OF(X509) *chain, EVP_PKEY *key, const char 
     for (int i = 0; ok && i < sk_X509_num(chain); i++) ok = PEM_write_bio_X509(cb, sk_X509_value(chain, i)) == 1;
     mkdir(dir, 0700);
     chmod(dir, 0700);
-    old_generation(dir, old, sizeof old);
     /* a new folder with both files, then the link swapped to it in one rename */
     static int count;
     snprintf(name, sizeof name, "g%lld-%d-%d", (long long)time(NULL), (int)getpid(), count++);
@@ -254,7 +248,18 @@ int tls_store(const char *dir, STACK_OF(X509) *chain, EVP_PKEY *key, const char 
     BIO_free(kb);
     BIO_free(cb);
     if (!ok) { remove_generation(gen); return -1; }
-    if (strcmp(old, gen)) remove_generation(old);
+    /* the rename on the flash before the folder it replaced goes */
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd >= 0) { fsync(dfd); close(dfd); }
+    /* every other folder: the one replaced, and any a crash left, each holding a private key */
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] != 'g' || !strcmp(e->d_name, name)) continue;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        remove_generation(p);
+    }
+    if (d) closedir(d);
     struct webcert w;
     webcert_load(dir, &w);
     snprintf(w.source, sizeof w.source, "%s", source);

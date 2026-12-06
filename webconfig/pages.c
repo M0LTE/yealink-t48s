@@ -2130,7 +2130,7 @@ static void post_https_upload(struct req *r)
     size_t cl = 0, kl = 0;
     const char *chain = form_bytes(r, "chain", &cl), *key = form_bytes(r, "key", &kl), *why = NULL;
     if (val("access", "acme", "")[0]) flash(r, 1, "Not installed: clear the ACME directory first.");
-    else if (tls_upload(opt.https, chain, chain ? cl : 0, key, key ? kl : 0, &why) < 0) flash(r, 1, "Not installed: %s.", why);
+    else if ((web_acme_stop(), tls_upload(opt.https, chain, chain ? cl : 0, key, key ? kl : 0, &why)) < 0) flash(r, 1, "Not installed: %s.", why);
     else {
         web_cert_reload();
         const struct webcert *w = web_cert();

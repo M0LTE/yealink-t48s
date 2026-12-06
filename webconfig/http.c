@@ -572,6 +572,15 @@ const char *web_url(void) { return url; }
 const char *web_https_state(void) { return https_state; }
 const struct webcert *web_cert(void) { return &cert; }
 int web_acme_busy(void) { return acme_pid > 0; }
+static void acme_done(int status);
+void web_acme_stop(void)
+{
+    int st;
+    if (acme_pid <= 0) return;
+    kill(acme_pid, SIGTERM);
+    if (waitpid(acme_pid, &st, 0) == acme_pid) acme_done(st);
+    logmsg("acme: stopped for an upload");
+}
 void web_cert_reload(void) { webcert_load(opt.https, &cert); }
 
 /* a cookie set over HTTPS is never sent back over plain HTTP */

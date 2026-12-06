@@ -62,7 +62,7 @@ int webcert_soon(const struct webcert *w, long long now);
  * "Not valid yet" */
 void webcert_expiry_text(const struct webcert *w, long long now, char *out, size_t n);
 
-/* Wall-clock time: T48_NOW (seconds since 1970) when set, for the tests; else the clock */
+/* Wall-clock time: in a test build (-DT48_TEST, make check) T48_NOW, seconds since 1970, when set; else the clock */
 long long webcert_now(void);
 
 #endif

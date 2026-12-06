@@ -35,7 +35,20 @@ ifneq ($(T48_VERSION),)
 CFLAGS += -DT48_VERSION='"$(T48_VERSION)"'
 endif
 
+# Test hooks (T48_NOW, the simulator's clock, T48_NOSEED, T48_DNS_NAME) are compiled in only with
+# T48_TEST=1, which make check sets and Buildroot does not; a change of mode rebuilds
+ifneq ($(filter check,$(MAKECMDGOALS)),)
+T48_TEST := 1
+endif
+ifneq ($(T48_TEST),)
+CFLAGS += -DT48_TEST
+endif
+
 all: $(O)/t48-web
+
+$(O)/.test-mode: FORCE
+	@mkdir -p $(O)
+	@echo "$(T48_TEST)" | cmp -s - $@ || echo "$(T48_TEST)" > $@
 
 ifeq ($(origin LIB),file)
 $(LIB): FORCE
@@ -50,18 +63,18 @@ $(O)/assets.c: style.css t48.js $(FONTS) mkassets.sh
 	@mkdir -p $(O)
 	sh mkassets.sh style.css t48.js $(FONTS) > $@
 
-$(O)/t48-web: $(SRC) web.h $(SHELL_DIR)/shell.h $(SHELL_DIR)/zones.h $(SHELL_DIR)/certs.h $(SHELL_DIR)/webcert.h $(SHELL_DIR)/names.h $(LIB)
+$(O)/t48-web: $(SRC) web.h $(SHELL_DIR)/shell.h $(SHELL_DIR)/zones.h $(SHELL_DIR)/certs.h $(SHELL_DIR)/webcert.h $(SHELL_DIR)/names.h $(LIB) $(O)/.test-mode
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $(SRC) $(LIB) $(SSL_LIBS) -lm
 
 # the tests' TLS client and test CA (tests/tlstest.c), on the same OpenSSL
-$(O)/t48-tlstest: tests/tlstest.c
+$(O)/t48-tlstest: tests/tlstest.c $(O)/.test-mode
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -o $@ tests/tlstest.c $(SSL_LIBS)
 
 # the shell's simulator and t48-config, for the tests
 shell: FORCE
-	$(MAKE) -C $(SHELL_DIR) O=$(O) all $(O)/apps $(O)/feeds
+	$(MAKE) -C $(SHELL_DIR) O=$(O) T48_TEST=$(T48_TEST) all $(O)/apps $(O)/feeds
 
 check: all shell $(O)/t48-tlstest
 	python3 tests/test_web.py $(O)

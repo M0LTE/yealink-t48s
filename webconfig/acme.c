@@ -82,7 +82,9 @@ static long long now_ms(void)
 int tls_rng_ready(void)
 {
     unsigned char b;
-    if (getenv("T48_NOSEED")) return 0;     /* the tests' Linux 3.6 with no seed */
+#ifdef T48_TEST
+    if (getenv("T48_NOSEED")) return 0;     /* the tests' Linux 3.6 with no seed; test builds only */
+#endif
     if (getrandom(&b, 1, GRND_NONBLOCK) == 1) return 1;
     if (errno == EAGAIN) return 0;
     return access("/run/t48-seeded", F_OK) == 0;
@@ -499,15 +501,21 @@ void acme_dns_name(const char *ip, char *out, size_t n)
     struct sockaddr_in sa = {.sin_family = AF_INET};
     char name[256];
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res, *a;
+    int given = 0;
     out[0] = 0;
-    if (getenv("T48_DNS_NAME")) { snprintf(out, n, "%s", getenv("T48_DNS_NAME")); return; }   /* the tests: a name without DNS */
-    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1 || getnameinfo((struct sockaddr *)&sa, sizeof sa, name, sizeof name, NULL, 0, NI_NAMEREQD))
+#ifdef T48_TEST
+    /* the tests: a name without DNS, checked as a looked-up one is; test builds only */
+    if (getenv("T48_DNS_NAME")) { snprintf(name, sizeof name, "%s", getenv("T48_DNS_NAME")); given = 1; }
+#endif
+    if (!given && (inet_pton(AF_INET, ip, &sa.sin_addr) != 1 ||
+                   getnameinfo((struct sockaddr *)&sa, sizeof sa, name, sizeof name, NULL, 0, NI_NAMEREQD)))
         return;
     size_t k = strlen(name);
     if (k && name[k - 1] == '.') name[--k] = 0;
     if (!k || !strcasecmp(name, "localhost") || (k > 10 && !strcasecmp(name + k - 10, ".localhost"))) return;
     for (const char *p = name; *p; p++)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '.')) return;
+    if (given) { snprintf(out, n, "%s", name); return; }
     if (getaddrinfo(name, NULL, &hints, &res)) return;
     for (a = res; a; a = a->ai_next)
         if (((struct sockaddr_in *)a->ai_addr)->sin_addr.s_addr == sa.sin_addr.s_addr) { snprintf(out, n, "%s", name); break; }

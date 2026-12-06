@@ -15,8 +15,11 @@
 
 long long webcert_now(void)
 {
-    const char *e = getenv("T48_NOW");
-    return e && *e ? atoll(e) : (long long)time(NULL);
+#ifdef T48_TEST
+    const char *e = getenv("T48_NOW");   /* test builds only (make check) */
+    if (e && *e) return atoll(e);
+#endif
+    return (long long)time(NULL);
 }
 
 static void path_of(const char *dir, const char *name, char *out, size_t n)

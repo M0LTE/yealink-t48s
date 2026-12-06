@@ -267,8 +267,12 @@ static void step(long long now)
         if (system(line + 4) != 0) fail("the command failed");
     } else if (!strcmp(cmd, "clock")) {
         /* the wall clock the certificate screens read (webcert_now), seconds since 1970; "off": the real one */
+#ifdef T48_TEST
         if (!strcmp(a, "off")) unsetenv("T48_NOW");
         else setenv("T48_NOW", a, 1);
+#else
+        fail("clock needs a test build (make check)");
+#endif
     } else if (!strcmp(cmd, "waitlog")) {
         /* the rest of the line, as it is: until a line of the log has it */
         struct stat st;

@@ -2406,6 +2406,10 @@ class Https(unittest.TestCase):
         self.assertIn("Not served: the certificate or its key is unusable. Remove it.", r.body)
 
     def test_replacing_swaps_one_link(self):
+        # a folder a crash left, with a key in it: gone after the next install
+        os.makedirs(os.path.join(self.p.https, "g-left"))
+        with open(os.path.join(self.p.https, "g-left", "key.pem"), "w") as f:
+            f.write("old key")
         for _ in range(2):
             chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
             self.upload(chain, key)
@@ -2415,6 +2419,24 @@ class Https(unittest.TestCase):
         gens = [n for n in os.listdir(self.p.https) if n.startswith("g")]
         self.assertEqual(gens, [os.readlink(cur)], "the old folder is gone")
         self.assertEqual(read(os.path.join(cur, "chain.pem")).encode()[:40], chain[:40])
+
+    def test_an_unusable_replacement_keeps_the_one_before(self):
+        chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
+        self.upload(chain, key)
+        self.https_on()
+        # a pair that does not match, swapped in by hand: the server keeps serving the one it has
+        _, other = issue(self.classic, "p384", "ip:127.0.0.1")
+        bad = os.path.join(self.p.https, "gbad")
+        os.makedirs(bad)
+        for name, data in (("chain.pem", chain), ("key.pem", other)):
+            with open(os.path.join(bad, name), "wb") as f:
+                f.write(data)
+        os.symlink("gbad", os.path.join(self.p.https, "cur.tmp"))
+        os.rename(os.path.join(self.p.https, "cur.tmp"), os.path.join(self.p.https, "current"))
+        wait_for(lambda: "the one before stays" in self.p.logtext(), "the bad pair refused")
+        self.assertEqual(self.p.status().get("https"), "on")
+        facts, _ = handshake(self.p, self.classic)
+        self.assertEqual(facts["verify"], "ok")
 
     def test_acme_challenge_path(self):
         os.makedirs(os.path.join(self.p.run, "acme"), exist_ok=True)

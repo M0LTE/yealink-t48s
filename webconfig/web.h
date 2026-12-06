@@ -90,6 +90,7 @@ struct webcert;
 const char *web_https_state(void);                         /* on, off, broken, seed: as in the status file */
 const struct webcert *web_cert(void);                      /* the HTTPS certificate as last looked at (docs/web.md#https) */
 int web_acme_busy(void);                                   /* the ACME client is asking for one now */
+void web_acme_stop(void);                                  /* stop it and wait for it: an upload wins */
 void web_cert_reload(void);                                /* look at the folder again now, after a change */
 void redirect_plain(struct req *r, const char *path);      /* to path over plain HTTP, at the name the browser used */
 
