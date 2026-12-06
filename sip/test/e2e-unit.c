@@ -6,7 +6,8 @@
  * not open its commitment, or a commitment that changes, is caught; nobody
  * sends its nonce before it holds the other's commitment; and a man in the
  * middle running the protocol on both legs gets two different codes.
- * Then the identity key, contacts and remembered keys.
+ * Then the identity key, the P-384 key for other far ends, contacts and
+ * remembered keys.
  *
  *   e2e-unit DIR      DIR is made and used for the key files
  */
@@ -271,6 +272,27 @@ static void test_keys(const char *dir)
 	X509_free(x2);
 	CHECK(keys_identity_make(dir, &k2, &x2) == EEXIST,
 	      "never made over one that is there");
+
+	/* the certificate for far ends that are not phones like this one:
+	   P-384, not a 256-bit curve */
+	{
+		EVP_PKEY *kc;
+		X509 *xc;
+		char g[32] = "";
+		size_t gl;
+
+		err = keys_classic(&kc, &xc);
+		CHECK(!err && EVP_PKEY_is_a(kc, "EC") &&
+		      EVP_PKEY_get_group_name(kc, g, sizeof(g), &gl) &&
+		      !strcmp(g, "secp384r1"), "the classic key is P-384");
+		CHECK(!err && X509_verify(xc, kc) == 1 &&
+		      X509_get_signature_nid(xc) == NID_ecdsa_with_SHA384,
+		      "its certificate: ECDSA with SHA-384, signed by it");
+		if (!err) {
+			EVP_PKEY_free(kc);
+			X509_free(xc);
+		}
+	}
 
 	/* a broken file is not replaced */
 	f = fopen(file, "r+");

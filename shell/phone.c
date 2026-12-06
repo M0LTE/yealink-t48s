@@ -133,7 +133,7 @@ struct acct {
     int pq_ready;              /* its calls are SRTP whenever they happen: Compulsory, or made so by Quantum-safe only */
     int tlspq;                 /* registered over a post-quantum key exchange: "tlspq" on REGISTER_OK */
     int pq_refused;            /* Quantum-safe only, and its server chose a classic one (t48pq,refused) */
-    char tlsgroup[32];         /* that key exchange, for the log */
+    char tlsgroup[96];         /* that key exchange, or why it is not quantum-safe, for the log */
     char aor[140];             /* "sip:user@domain", as baresip names it */
     enum reg reg;
     char why[64];
@@ -1037,12 +1037,15 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         if (A[acct].reg != REG_OK) A[acct].msgs = 0;
         if (A[acct].reg != was) logmsg("phone: account %d registration %s %s", acct + 1, type + (type[0] == 'R' ? 9 : 0), param);
         if (A[acct].reg == REG_OK) {
-            /* quantum-safe: the key exchange of the connection it registered over */
-            char g[32] = "";
+            /* quantum-safe: the key exchange of the connection it registered over, and how its server
+             * proved who it is */
+            char g[32] = "", au[64] = "";
             int pq = t48_json_true(t48_json_get(j, e, "tlspq"), e);
             t48_json_str(t48_json_get(j, e, "tlsgroup"), e, g, sizeof g);
+            t48_json_str(t48_json_get(j, e, "tlsauth"), e, au, sizeof au);
             if (pq != A[acct].tlspq || strcmp(g, A[acct].tlsgroup))
-                logmsg("phone: account %d %s over %s", acct + 1, pq ? "quantum-safe" : "not quantum-safe", g[0] ? g : "no TLS");
+                logmsg("phone: account %d %s over %s%s%s", acct + 1, pq ? "quantum-safe" : "not quantum-safe",
+                       g[0] ? g : "no TLS", au[0] ? ", server " : "", au);
             A[acct].tlspq = pq;
             A[acct].pq_refused = 0;
             snprintf(A[acct].tlsgroup, sizeof A[acct].tlsgroup, "%s", g);
@@ -1087,14 +1090,14 @@ void phone_sip_event(const char *type, const char *j, const char *e)
         changed();
         return;
     }
-    /* t48pq's refusals (docs/sip.md#quantum-safe): "t48pq,refused,x25519", "t48pq,call_refused,x25519",
-     * "t48pq,limited,no Record-Route", "t48pq,unsafe,UDP" */
+    /* t48pq's refusals (docs/sip.md#quantum-safe): "t48pq,refused,x25519", "t48pq,refused,server RSA-2048",
+     * "t48pq,call_refused,x25519", "t48pq,limited,no Record-Route", "t48pq,unsafe,UDP" */
     if (!strcmp(type, "MODULE") && !strncmp(param, "t48pq,", 6)) {
         const char *what = param + 6, *data = strchr(what, ',');
         if (acct < 0) return;
         data = data ? data + 1 : "";
         if (!strncmp(what, "refused,", 8)) {
-            if (!A[acct].pq_refused) logmsg("phone: account %d not quantum-safe: its server chose %s", acct + 1, data);
+            if (!A[acct].pq_refused) logmsg("phone: account %d not quantum-safe: %s", acct + 1, data);
             A[acct].pq_refused = 1;
             A[acct].tlspq = 0;
             snprintf(A[acct].tlsgroup, sizeof A[acct].tlsgroup, "%s", data);

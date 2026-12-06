@@ -22,8 +22,10 @@
  *  - Quantum-safe (docs/sip.md#quantum-safe): REGISTER_OK and call events,
  *    live and caught up, carry "tlsgroup", the key exchange of the TLS
  *    connection the registration was answered on or the call set up over
- *    (its INVITE in, or the 2xx to ours), and "tlspq", true when that is
- *    post-quantum (t48pq.h). Left out when there was no TLS. An account's
+ *    (its INVITE in, or the 2xx to ours), "tlsauth", how its server proved
+ *    who it is ("ML-DSA-65", "RSA-2048 under ECDSA P-256"; left out when it
+ *    did not), and "tlspq", true when that connection is quantum-safe
+ *    (t48pq.h: both post-quantum). Left out when there was no TLS. An account's
  *    caught-up REGISTER_FAIL carries the last failure's "param", and is
  *    followed by t48pq's refusal of its server (a MODULE event,
  *    "t48pq,refused,<group>") if that is why: a shell that starts after the
@@ -95,7 +97,7 @@ static struct {
 static struct regwhy {
 	char aor[160];
 	char why[80];            /* REGISTER_FAIL's param */
-	char pq[64];             /* t48pq's refusal of its server, or "" */
+	char pq[320];            /* t48pq's refusal of its server, or "" */
 } regwhy[16];
 
 
@@ -224,16 +226,21 @@ static bool client_send(struct client *c, const struct odict *od)
 }
 
 
-/* the TLS key exchange a registration or call came over, if it did */
-static int add_tls(struct odict *od, const char *group)
+/* the TLS connection a registration or call came over, if it did: its key
+ * exchange, how its server proved who it is, and whether both are
+ * post-quantum */
+static int add_tls(struct odict *od, const char *group, const char *auth,
+		   bool auth_pq)
 {
 	int err;
 
 	if (!group)
 		return 0;
 	err  = odict_entry_add(od, "tlsgroup", ODICT_STRING, group);
+	if (auth)
+		err |= odict_entry_add(od, "tlsauth", ODICT_STRING, auth);
 	err |= odict_entry_add(od, "tlspq", ODICT_BOOL,
-			       t48pq_group_safe(group));
+			       t48pq_safe(group, auth_pq));
 	return err;
 }
 
@@ -267,7 +274,8 @@ static int add_call(struct odict *od, const struct call *call)
 				  stream_is_secure(audio_strm(call_audio(call))));
 
 	err |= add_e2e(od, call);
-	return err | add_tls(od, call_tls_group(call));
+	return err | add_tls(od, call_tls_group(call), call_tls_auth(call),
+			     call_tls_auth_pq(call));
 }
 
 
@@ -317,12 +325,14 @@ static bool sync_one(struct client *c, struct ua *ua, struct call *call,
 				       stream_is_secure(
 					       audio_strm(call_audio(call))));
 		err |= add_e2e(od, call);
-		err |= add_tls(od, call_tls_group(call));
+		err |= add_tls(od, call_tls_group(call), call_tls_auth(call),
+			       call_tls_auth_pq(call));
 	}
 	else {
 		const struct regwhy *w = regwhy_of(ua, false);
 
-		err |= add_tls(od, ua_tls_group(ua));
+		err |= add_tls(od, ua_tls_group(ua), ua_tls_auth(ua),
+			       ua_tls_auth_pq(ua));
 		if (w && !strcmp(type, "REGISTER_FAIL") && w->why[0])
 			err |= odict_entry_add(od, "param", ODICT_STRING,
 					       w->why);
@@ -665,7 +675,9 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 	    (bevent_get_call(event) && ev != BEVENT_CALL_CLOSED &&
 	     add_call(od, bevent_get_call(event))) ||
 	    (ev == BEVENT_REGISTER_OK &&
-	     add_tls(od, ua_tls_group(bevent_get_ua(event))))) {
+	     add_tls(od, ua_tls_group(bevent_get_ua(event)),
+		     ua_tls_auth(bevent_get_ua(event)),
+		     ua_tls_auth_pq(bevent_get_ua(event))))) {
 		warning("t48ctrl: cannot encode an event\n");
 		mem_deref(od);
 		return;

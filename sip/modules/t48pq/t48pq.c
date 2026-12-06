@@ -2,22 +2,28 @@
  *
  * t48pq: quantum-safe calls (docs/sip.md#quantum-safe). Covers the phone's
  * own leg, to its server: a call counts when its SIP goes over a TLS 1.3
- * connection whose key exchange is post-quantum (an ML-KEM hybrid, t48pq.h)
- * and its audio is SDES-SRTP, whose keys travel inside that connection.
+ * connection that is quantum-safe (t48pq.h: a post-quantum key exchange, an
+ * ML-KEM hybrid, and a server that proved who it is with ML-DSA alone, up
+ * its whole chain) and its audio is SDES-SRTP, whose keys travel inside
+ * that connection.
  *
- * Every TLS connection's key exchange is logged once its handshake is done
- * (sip/patches/re-0003). An account that is quantum-safe only (t48-sip
- * writes ;extra=t48pq for quantum_safe_only=on, gives it SRTP srtp-pq, which
- * sends no audio until SRTP is up, and routes everything through its server
- * over TLS) is held to that:
+ * Every TLS connection's key exchange and server authentication are logged
+ * once its handshake is done (sip/patches/re-0003), on one line:
+ *   t48pq: TLS to sip.example.com (192.0.2.1:5061): X25519MLKEM768,
+ *          server ML-DSA-65, quantum-safe
+ * and when not, what is classical. An account that is quantum-safe only
+ * (t48-sip writes ;extra=t48pq for quantum_safe_only=on, gives it SRTP
+ * srtp-pq, which sends no audio until SRTP is up, and routes everything
+ * through its server over TLS) is held to that:
  *
  *  - Every message it sends is asked about just before it goes, on any
  *    transport, over a new connection or one already open (whoever opened
  *    it, for whatever name). The account is found by the message's Call-ID
  *    (baresip's call id) when it belongs to a call, else by its From. A
- *    request that would not go over TLS with a post-quantum key exchange is
- *    refused and nothing of it is sent; so is a response that carries our
- *    SRTP keys (a=crypto). BYE, ACK and CANCEL with no keys always go: a
+ *    request that would not go over a quantum-safe TLS connection (a
+ *    post-quantum key exchange, a server chain all ML-DSA) is refused and
+ *    nothing of it is sent; so is a response that carries our SRTP keys
+ *    (a=crypto). BYE, ACK and CANCEL with no keys always go: a
  *    call can always be hung up. So the account does not register with a
  *    classic server, and no INVITE, re-INVITE, UPDATE or answer sends its
  *    keys over a classic connection. The phone offers its usual groups,
@@ -51,8 +57,9 @@
  *
  * Each refusal is logged and given to the shell as a MODULE event:
  *   t48pq,refused,<why>         a message of the account, outside a call,
- *                               refused: the connection's group, or its
- *                               transport
+ *                               refused: the connection's group, how its
+ *                               server proved who it is ("server RSA-2048
+ *                               under ECDSA P-256"), or its transport
  *   t48pq,call_refused,<why>    a call refused (a call event, with its id);
  *                               for a call in that never rang, an account
  *                               event, then a comma and the caller
@@ -333,28 +340,37 @@ static void refuse_call(struct call *call, const char *why)
 }
 
 
-/* the key exchange of each TLS connection, for the log */
+/* the key exchange and server authentication of each TLS connection, for
+ * the log, and what is classical when it is not quantum-safe */
 static int tls_handler(const struct sa *paddr, const char *host,
-		       const char *group, void *arg)
+		       const char *group, const char *auth, bool auth_pq,
+		       void *arg)
 {
-	bool safe = t48pq_group_safe(group);
+	bool kx = t48pq_group_safe(group), au = auth_pq;
+	/* no certificate at all says so itself */
+	const char *what = !kx && !au && auth ?
+		": classical key exchange and server authentication" :
+		!kx ? ": classical key exchange" :
+		!au && auth ? ": classical server authentication" : "";
 	(void)arg;
 
 	if (host)
-		info("t48pq: TLS to %s (%J): %s, %squantum-safe\n", host,
-		     paddr, group ? group : "no key exchange",
-		     safe ? "" : "not ");
+		info("t48pq: TLS to %s (%J): %s, %s%s, %squantum-safe%s\n",
+		     host, paddr, group ? group : "no key exchange",
+		     auth ? "server " : "", auth ? auth : "no server certificate",
+		     kx && au ? "" : "not ", what);
 	else
-		info("t48pq: TLS from %J: %s, %squantum-safe\n", paddr,
-		     group ? group : "no key exchange", safe ? "" : "not ");
+		info("t48pq: TLS from %J: %s, not authenticated, not"
+		     " quantum-safe\n", paddr,
+		     group ? group : "no key exchange");
 	return 0;
 }
 
 
 /* every message, just before it goes */
 static int send_handler(enum sip_transp tp, const struct sa *dst,
-			const char *host, const char *group,
-			const struct mbuf *mb, void *arg)
+			const char *host, const char *group, const char *auth,
+			bool auth_pq, const struct mbuf *mb, void *arg)
 {
 	const char *p = (const char *)mbuf_buf(mb);
 	size_t n = mbuf_get_left(mb);
@@ -363,24 +379,25 @@ static int send_handler(enum sip_transp tp, const struct sa *dst,
 	struct call *call;
 	struct ua *ua = ua_of_msg(mb, &call);
 	const char *why;
+	char buf[300];
 	struct pl met = PL("?");
+	bool tls = tp == SIP_TRANSP_TLS;
 	(void)arg;
 
+	why = tls ? t48pq_why(group, auth, buf, sizeof(buf)) :
+		sip_transp_name(tp);
 	if (ua && !pq_only(ua)) {
 		/* a call that showed quantum-safe sends its keys over a path
 		 * that is not: it no longer is (mode off: it still goes) */
-		if (call && keys && t48pq_group_safe(call_tls_group(call)) &&
-		    !(tp == SIP_TRANSP_TLS && t48pq_group_safe(group))) {
+		if (call && keys &&
+		    t48pq_safe(call_tls_group(call), call_tls_auth_pq(call)) &&
+		    !(tls && t48pq_safe(group, auth_pq))) {
 			warning("t48pq: %s: call %s is no longer quantum-safe:"
 				" keys over %s\n", account_aor(ua_account(ua)),
-				call_peeruri(call),
-				tp == SIP_TRANSP_TLS && group ? group :
-				sip_transp_name(tp));
-			call_set_tls_group(call,
-					   tp == SIP_TRANSP_TLS ? group : NULL);
-			module_event("t48pq", "unsafe", ua, call, "%s",
-				     tp == SIP_TRANSP_TLS && group ? group :
-				     sip_transp_name(tp));
+				call_peeruri(call), why);
+			call_set_tls_group(call, tls ? group : NULL,
+					   tls ? auth : NULL, tls && auth_pq);
+			module_event("t48pq", "unsafe", ua, call, "%s", why);
 		}
 		return 0;
 	}
@@ -393,10 +410,8 @@ static int send_handler(enum sip_transp tp, const struct sa *dst,
 	if (!keys && (!pl_strcmp(&met, "BYE") || !pl_strcmp(&met, "ACK") ||
 		      !pl_strcmp(&met, "CANCEL")))
 		return 0;
-	if (tp == SIP_TRANSP_TLS && t48pq_group_safe(group))
+	if (tls && t48pq_safe(group, auth_pq))
 		return 0;
-	why = tp != SIP_TRANSP_TLS ? sip_transp_name(tp) :
-		group ? group : "no key exchange";
 	warning("t48pq: %s: %s%r to %s (%J) refused: %s, not quantum-safe\n",
 		account_aor(ua_account(ua)), resp ? "response " : "", &met,
 		host ? host : "?", dst, why);
@@ -466,11 +481,15 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 		const struct sip_msg *msg = bevent_get_msg(event);
 		struct ua *ua = uag_find_msg(msg);
 		const char *group = sip_msg_tls_group(msg), *why = NULL;
+		const char *auth = sip_msg_tls_auth(msg);
+		char buf[300];
 
 		if (!pq_only(ua))
 			return;
-		if (!t48pq_group_safe(group))
-			why = group ? group : "no TLS";
+		if (!group)
+			why = "no TLS";
+		else if (!t48pq_safe(group, sip_msg_tls_auth_pq(msg)))
+			why = t48pq_why(group, auth, buf, sizeof(buf));
 		else if (!media_ok(ua))
 			why = media_why(ua);
 		else if (!e2e_mode(ua) && !offer_has_key(msg))
@@ -531,14 +550,19 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 	if (ev == BEVENT_CALL_ESTABLISHED) {
 		struct call *call = bevent_get_call(event);
 		struct ua *ua = call_get_ua(call);
-		const char *group;
+		const char *group, *auth;
+		char buf[300];
 
 		if (!call || !pq_only(ua))
 			return;
 		/* the INVITE that came in, or the 2xx to ours, as it was */
 		group = call_tls_group(call);
-		if (!t48pq_group_safe(group))
-			refuse_call(call, group ? group : "no TLS");
+		auth = call_tls_auth(call);
+		if (!group)
+			refuse_call(call, "no TLS");
+		else if (!t48pq_safe(group, call_tls_auth_pq(call)))
+			refuse_call(call, t48pq_why(group, auth, buf,
+						    sizeof(buf)));
 		else if (!media_ok(ua))
 			refuse_call(call, media_why(ua));
 		else {

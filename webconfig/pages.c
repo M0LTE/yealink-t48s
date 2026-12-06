@@ -419,7 +419,7 @@ static void account_advanced(const char *f)
         H("<option value='%s'%r>%s</option>", qsafes[i][0], !strcmp(qs, qsafes[i][0]) ? " selected" : "", qsafes[i][1]);
     }
     if (!known) H("<option value='%s' selected>%s</option>", qs, qs);
-    H("</select></label></div><small class='dim'>Quantum-safe only: no other calls. To server: TLS and SRTP, post-quantum. "
+    H("</select></label></div><small class='dim'>Quantum-safe only: no other calls. To server: TLS, SRTP and the server's certificate, post-quantum. "
       "End to end: to the far end too. Verified: and its code checked.</small></details>");
 }
 
