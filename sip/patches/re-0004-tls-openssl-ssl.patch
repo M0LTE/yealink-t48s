@@ -12,7 +12,7 @@ SPDX-License-Identifier: BSD-3-Clause
 diff --git a/include/re_tls.h b/include/re_tls.h
 --- a/include/re_tls.h
 +++ b/include/re_tls.h
-@@ -13,7 +13,7 @@
+@@ -13,7 +13,7 @@ struct udp_sock;
  /** Defines the TLS method */
  enum tls_method {
  	TLS_METHOD_TLS,
@@ -21,7 +21,7 @@ diff --git a/include/re_tls.h b/include/re_tls.h
  };
  
  enum tls_fingerprint {
-@@ -138,3 +138,4 @@
+@@ -140,3 +140,4 @@ struct evp_pkey_st;
  int tls_set_certificate_openssl(struct tls *tls, struct x509_st *cert,
  				struct evp_pkey_st *pkey, bool up_ref);
  int tls_add_certf(struct tls *tls, const char *certf, const char *host);
@@ -29,10 +29,11 @@ diff --git a/include/re_tls.h b/include/re_tls.h
 diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 --- a/src/tls/openssl/tls.c
 +++ b/src/tls/openssl/tls.c
-@@ -1179,6 +1179,21 @@
+@@ -1329,6 +1329,21 @@ int tls_peer_auth(const struct tls_conn *tc, char *buf, size_t size)
+ }
  
  
- /**
++/**
 + * Get the OpenSSL connection of a TLS or DTLS connection, for what this API
 + * does not cover (the keying material exporter, the protocol version and the
 + * key exchange group of a DTLS 1.3 connection)
@@ -47,7 +48,6 @@ diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
 +}
 +
 +
-+/**
+ /**
   * Set the ciphers to use for this TLS context
   *
-  * @param tls      TLS Context

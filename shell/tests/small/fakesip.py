@@ -7,10 +7,12 @@ SOCKET.cmd is done and the file removed:
     secure                    every call's audio is now SRTP (CALL_MENC, issue #78)
     refuse REASON...          the next call dialled is refused with that reason, as baresip gives it
     register AOR              that account is registered too
-    tls GROUP                 registrations and calls are over TLS with that key exchange (tlsgroup,
-                              tlspq: docs/sip.md#quantum-safe); every account registers again
-    pqrefused GROUP           t48pq refuses the first account's server, which chose GROUP: the
-                              account's registration fails, and so does the next call dialled
+    tls GROUP [AUTH...]       registrations and calls are over TLS with that key exchange and server
+                              authentication, ML-DSA-65 if none is named (tlsgroup, tlsauth, tlspq:
+                              docs/sip.md#quantum-safe); every account registers again
+    pqrefused WHY...          t48pq refuses the first account's server, for WHY (a group, or "server
+                              RSA-2048"): the account's registration fails, and so does the next
+                              call dialled
     limited                   t48pq says the call up cannot be held or transferred
     unsafe                    t48pq says the call's keys went over UDP: no longer quantum-safe
     transfer NUMBER           the far end transfers us: baresip's new call to NUMBER, plain RTP
@@ -91,12 +93,17 @@ while True:
                     aors.append(words[1])
                     send(c, event=True, type="REGISTER_OK", accountaor=words[1], param="200 OK")
                 elif words and words[0] == "tls":
-                    tls = dict(tlsgroup=words[1], tlspq="MLKEM" in words[1].upper())
+                    # how the server proved who it is: ML-DSA-65 unless named; quantum-safe only
+                    # when every algorithm in it is ML-DSA, as t48pq.h
+                    auth = " ".join(words[2:]) or "ML-DSA-65"
+                    algs = [w for w in auth.split() if w not in ("under", "and")]
+                    tls = dict(tlsgroup=words[1], tlsauth=auth,
+                               tlspq="MLKEM" in words[1].upper() and all(a.startswith("ML-DSA-") for a in algs))
                     pqrefused = None
                     for aor in aors:
                         send(c, event=True, type="REGISTER_OK", accountaor=aor, param="200 OK", **tls)
                 elif words and words[0] == "pqrefused":
-                    pqrefused = words[1]
+                    pqrefused = " ".join(words[1:])
                     send(c, event=True, type="MODULE", accountaor=aors[0], param=f"t48pq,refused,{pqrefused}")
                     send(c, event=True, type="REGISTER_FAIL", accountaor=aors[0], param="Key was rejected by service [129]")
                 elif words and words[0] == "secure":
@@ -135,7 +142,7 @@ while True:
                 elif words and words[0] == "transfer":
                     old = list(calls)
                     call = new_call("outgoing", words[1])
-                    for k in ("tlsgroup", "tlspq"):
+                    for k in ("tlsgroup", "tlsauth", "tlspq"):
                         call.pop(k, None)
                     call["secure"] = False
                     send(c, type="CALL_ESTABLISHED", **call)

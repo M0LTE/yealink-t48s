@@ -5,11 +5,12 @@
  * baresip's dtls_srtp, which it is modelled on. On top of DTLS-SRTP:
  *
  *  - DTLS 1.3 with an ML-KEM hybrid key exchange (X25519MLKEM768 first,
- *    OpenSSL 4.1's default) when the far end has it; DTLS 1.2 otherwise.
+ *    sip/patches/re-0005) when the far end has it; DTLS 1.2 otherwise,
+ *    preferring P-384 to the 256-bit curves.
  *  - The phone's own ML-DSA-65 certificate, kept across restarts (keys.c),
  *    named in the SDP as a=t48e2e-fingerprint and shown only to a far end
  *    whose SDP names one too: a phone like this one. Anyone else sees a
- *    P-256 certificate made at each start, the only one in a=fingerprint,
+ *    P-384 certificate made at each start, the only one in a=fingerprint,
  *    so DTLS-SRTP peers that read one fingerprint, or would take ML-DSA
  *    they cannot match, are not confused.
  *  - A short code both people read out (sas.c), made after a commitment so
@@ -78,7 +79,7 @@ enum keystate { KEY_NONE, KEY_NEW, KEY_SAME, KEY_CHANGED, KEY_CLASSIC };
 
 /* misbehaviour, for sip/test/e2e-test.sh only: t48e2e_test_attack */
 enum attack { ATT_NONE, ATT_WITHHOLD, ATT_RECOMMIT, ATT_RTCPCERT,
-	      ATT_REHANDSHAKE, ATT_SHOWP256, ATT_NOSEED, ATT_PASSIVE };
+	      ATT_REHANDSHAKE, ATT_SHOWEC, ATT_NOSEED, ATT_PASSIVE };
 
 struct menc_sess {
 	struct sdp_session *sdp;
@@ -156,11 +157,11 @@ struct deadline {
 };
 
 static struct {
-	struct tls *tls_ec;         /* P-256, for everyone else */
+	struct tls *tls_ec;         /* P-384, for everyone else */
 	struct tls *tls_pq;         /* ML-DSA identity, for phones like us */
 	struct tls *tls_pq2;        /* the rtcpcert test's second identity */
 	uint8_t fp_ec[32], fp_pq[32], fp_pq2[32];
-	EVP_PKEY *kec;              /* the P-256 key, in every context */
+	EVP_PKEY *kec;              /* the P-384 key, in every context */
 	X509 *xec;
 	bool broken;                /* identity unusable: refuse every call */
 	char dir[256];
@@ -199,9 +200,9 @@ static bool rng_ready(void)
 
 /* ---------- certificates ---------- */
 
-/* a DTLS context with a certificate, and the P-256 one too: OpenSSL picks
+/* a DTLS context with a certificate, and the P-384 one too: OpenSSL picks
  * by the far end's signature algorithms in DTLS 1.3, so ML-DSA for a peer
- * that takes it, and a DTLS 1.2 client sends the one set last, P-256 */
+ * that takes it, and a DTLS 1.2 client sends the one set last, P-384 */
 static int tls_new(struct tls **tlsp, EVP_PKEY *k, X509 *x)
 {
 	int err = tls_alloc(tlsp, TLS_METHOD_DTLS, NULL, NULL);
@@ -1043,7 +1044,7 @@ static void dtls_close(int err, void *arg)
 
 static struct tls *conn_tls(const struct comp *comp)
 {
-	if (!comp->m->ours || e2e.attack == ATT_SHOWP256)
+	if (!comp->m->ours || e2e.attack == ATT_SHOWEC)
 		return e2e.tls_ec;
 	if (e2e.attack == ATT_RTCPCERT && !comp->is_rtp && e2e.tls_pq2)
 		return e2e.tls_pq2;
@@ -1171,7 +1172,7 @@ static int session_alloc(struct menc_sess **sessp, struct sdp_session *sdp,
 	sess->errorh = errorh;
 	sess->arg = arg;
 
-	/* RFC 4145; RFC 8122's fingerprint, the P-256 certificate's only, for
+	/* RFC 4145; RFC 8122's fingerprint, the P-384 certificate's only, for
 	   anyone; and the identity's in an attribute of our own, which tells
 	   a phone like this one to use it */
 	err  = sdp_session_set_lattr(sdp, true, "setup",
@@ -1617,7 +1618,7 @@ static int module_init(void)
 		!strcmp(attack, "recommit") ? ATT_RECOMMIT :
 		!strcmp(attack, "rtcpcert") ? ATT_RTCPCERT :
 		!strcmp(attack, "rehandshake") ? ATT_REHANDSHAKE :
-		!strcmp(attack, "showp256") ? ATT_SHOWP256 :
+		!strcmp(attack, "showec") ? ATT_SHOWEC :
 		!strcmp(attack, "noseed") ? ATT_NOSEED :
 		!strcmp(attack, "passive") ? ATT_PASSIVE : ATT_NONE;
 	if (e2e.attack)

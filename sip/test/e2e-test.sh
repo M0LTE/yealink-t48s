@@ -28,7 +28,7 @@
 #   7. bob as an older phone, with baresip's own dtls_srtp: given
 #      STOCK_BARESIP (a build of main before t48e2e) and STOCK_SIP (that
 #      checkout's sip/), a plain DTLS-SRTP call; with STOCK41_BARESIP (the
-#      same on OpenSSL 4.1) DTLS 1.3, shown only the P-256 certificate.
+#      same on OpenSSL 4.1) DTLS 1.3, shown only the P-384 certificate.
 #      Skipped without them
 #   9. End to end holds the account to To server too: a server that chooses
 #      a classic key exchange, and the account is not registered and calls
@@ -75,11 +75,12 @@ cc -std=gnu99 -Wall -Wextra -O1 -I"$P/include" -I"$SIP/modules/t48e2e" -o $W/e2e
 if $W/e2e-unit $W/unit; then pass "unit"; else fail "unit"; fi
 fi
 
-# the server's TLS: a test CA and a certificate for sip.test, made now
-(cd $W && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+# the server's TLS: a test CA and a certificate for sip.test, made now, both
+# ML-DSA-65, as Quantum-safe only needs the server's whole chain post-quantum
+(cd $W && openssl req -x509 -newkey ML-DSA-65 -nodes -days 2 \
     -keyout ca.key -out ca.pem -subj "/O=t48 test only/CN=t48 test CA" \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null &&
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr \
+    openssl req -newkey ML-DSA-65 -nodes -keyout server.key -out server.csr \
         -subj "/CN=sip.test" 2>/dev/null &&
     printf 'subjectAltName=DNS:sip.test\nextendedKeyUsage=serverAuth\n' > server.ext &&
     openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
@@ -249,7 +250,7 @@ if on 7 && [ -x "$STOCK_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
     BOB_BIN= BOB_SIP=
 fi
 if on 7 && [ -x "$STOCK41_BARESIP" ] && [ -f "$STOCK_SIP/t48-sip" ]; then
-    echo "== 7. the same, built on OpenSSL 4.1: DTLS 1.3, and it is shown the P-256 certificate"
+    echo "== 7. the same, built on OpenSSL 4.1: DTLS 1.3, and it is shown the P-384 certificate"
     BOB_BIN=$STOCK41_BARESIP BOB_SIP=$STOCK_SIP
     rm -rf $W/alice-e2e
     call stock41 "srtp=dtls" "srtp=dtls" alice-e2e sas-failed=none confirm-refused tones timing first-hello
@@ -331,9 +332,9 @@ call early-bytes "srtp=dtls" "srtp=dtls" e2e tones spray=3,6000 first-hello earl
 BOB_CFG='t48e2e_test_attack\tpassive'
 call early-client "srtp=dtls" "srtp=dtls" e2e tones spray=2,100 early-client=2
 BOB_CFG=
-# a far end that names its ML-DSA identity and shows the P-256 certificate
-BOB_CFG='t48e2e_test_attack\tshowp256'
-call show-p256 "srtp=dtls" "srtp=dtls" "refused=not its identity" no-secure
+# a far end that names its ML-DSA identity and shows the P-384 certificate
+BOB_CFG='t48e2e_test_attack\tshowec'
+call show-ec "srtp=dtls" "srtp=dtls" "refused=not its identity" no-secure
 BOB_CFG=
 # no seeded random number generator (Linux 3.6 before a seed was saved after
 # real uptime): an e2e account takes no call, in or out; another makes no

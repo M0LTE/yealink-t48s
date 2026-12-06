@@ -1,0 +1,61 @@
+The key exchange groups and signature algorithms of every TLS and DTLS
+context, in an order of our own, docs/sip.md#quantum-safe.
+
+ML-KEM hybrids first (X25519MLKEM768, then SecP384r1MLKEM1024 and
+SecP256r1MLKEM768), then secp384r1 and secp521r1, and the 256-bit curves
+(x25519, prime256v1) last, for servers and far ends with nothing else.
+Only the first group gets a key share (OpenSSL 4.1's own list sends two,
+X25519MLKEM768 and x25519); a server that wants another asks for it.
+Signature algorithms: ML-DSA, then P-384 and RSA-PSS ahead of P-256 and
+Ed25519, with PKCS#1 last. Left out of OpenSSL's defaults: X448, SM2, the
+finite-field groups, brainpool curves, DSA, and SHA-1 and SHA-224
+signatures.
+
+SPDX-License-Identifier: BSD-3-Clause
+
+diff --git a/src/tls/openssl/tls.c b/src/tls/openssl/tls.c
+--- a/src/tls/openssl/tls.c
++++ b/src/tls/openssl/tls.c
+@@ -205,6 +205,27 @@ static void tls_init_verify_idx(void)
+ }
+ 
+ 
++/* Key exchange groups, in order (t48, docs/sip.md#quantum-safe): ML-KEM
++ * hybrids, then P-384, then the 256-bit curves last, for servers that have
++ * nothing else. With no "*" in the list only the first gets a key share; a
++ * server that wants another asks for it (HelloRetryRequest). "?": left out
++ * if this OpenSSL lacks it. */
++static const char tls_groups[] =
++	"X25519MLKEM768:?SecP384r1MLKEM1024:?SecP256r1MLKEM768:"
++	"secp384r1:?secp521r1:x25519:prime256v1";
++
++/* Signature algorithms offered and taken, in order: ML-DSA, then RSA-PSS
++ * and P-384 ahead of P-256 and Ed25519; PKCS#1 last, for certificates and
++ * TLS 1.2 */
++static const char tls_sigalgs[] =
++	"?mldsa65:?mldsa87:?mldsa44:"
++	"ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:"
++	"rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pss_rsae_sha256:"
++	"rsa_pss_pss_sha384:rsa_pss_pss_sha512:rsa_pss_pss_sha256:"
++	"ecdsa_secp256r1_sha256:?ed25519:?ed448:"
++	"rsa_pkcs1_sha384:rsa_pkcs1_sha512:rsa_pkcs1_sha256";
++
++
+ static int tls_ctx_alloc(SSL_CTX **ctxp, enum tls_method method,
+ 			 const char *certf, const char *pwd, struct tls *tls)
+ {
+@@ -236,6 +257,14 @@ static int tls_ctx_alloc(SSL_CTX **ctxp, enum tls_method method,
+ 
+ 	SSL_CTX_set_min_proto_version(ctx, min_proto);
+ 
++	/* post-quantum first, then the stronger classical choices (t48) */
++	if (SSL_CTX_set1_groups_list(ctx, tls_groups) != 1 ||
++	    SSL_CTX_set1_sigalgs_list(ctx, tls_sigalgs) != 1) {
++		DEBUG_WARNING("groups or signature algorithms not set;"
++			      " OpenSSL's own order\n");
++		ERR_clear_error();
++	}
++
+ 	if (!certf)
+ 		goto out;
+ 

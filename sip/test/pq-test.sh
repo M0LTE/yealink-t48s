@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Quantum-safe calls (docs/sip.md#quantum-safe). As tls-test.sh: the test
-# Kamailio on TLS 5061 with a certificate for sip.test and alias.test from a
-# CA made here, a DNS server on loopback, accounts through t48-sip with the
-# CA as an added root. The server's TLS is OpenSSL's default (the
+# Kamailio on TLS 5061 with a certificate for sip.test and alias.test from
+# CAs made here (an ML-DSA chain unless a test says otherwise), a DNS server
+# on loopback, accounts through t48-sip with the CAs as added roots. The server's TLS is OpenSSL's default (the
 # post-quantum X25519MLKEM768 first) or narrowed through an OpenSSL config
 # file of its own: classic groups only, TLS 1.2 only, or one group the
 # phone sends no key share for, so that the server asks again
@@ -19,13 +19,19 @@
 #      the call over UDP, in a call in to an alias (found by its Call-ID,
 #      also one of 300 characters); a server with no Record-Route: told, and
 #      the hold never reaches the far end
-#   2. classic server: mode off as before; quantum-safe only refused before
+#   2. classic server (an ML-DSA chain, so the key exchange alone decides):
+#      the log names the group used; mode off as before; quantum-safe only refused before
 #      any SIP is sent, a late client told why, a call out refused; and an
 #      account on a connection another account opened for another name is
 #      still held to it
 #   3. TLS 1.2 only; secp384r1 only (a retry, classic); SecP256r1MLKEM768
 #      only (a retry, post-quantum, with OpenSSL 4.1)
 #   4. quantum-safe only with UDP, TCP or DTLS-SRTP: the account is not used
+#   5. a post-quantum key exchange, but the server's chain not all ML-DSA:
+#      RSA under P-256, P-384 alone, an ML-DSA leaf under an RSA
+#      intermediate. Not quantum-safe, and logged as what it is; quantum-safe
+#      only refused before any SIP is sent; a call with mode off is not
+#      shown quantum-safe
 #
 #   sip/test/pq-test.sh        in the sip/Dockerfile container, after
 #                              sip/build.sh and TARGET=host sip/build.sh.
@@ -50,16 +56,44 @@ pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
-echo "== a test CA and a certificate, made now (test only)"
+echo "== test CAs and certificates, made now (test only)"
 cd $W
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
-    -keyout ca.key -out ca.pem -subj "/O=t48 test only/CN=t48 test CA" \
-    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null
-openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/CN=sip.test" 2>/dev/null
-printf 'subjectAltName=DNS:sip.test,DNS:alias.test\nextendedKeyUsage=serverAuth\n' > server.ext
-openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
-    -extfile server.ext -out server.crt 2>/dev/null
-mkdir -p certs && cp ca.pem certs/test-ca.pem
+# root NAME KEY: a self-signed CA, added as a root the owner trusts
+root() {
+    openssl req -x509 -newkey $2 -nodes -days 2 -keyout $1.key -out $1.pem \
+        -subj "/O=t48 test only/CN=t48 test $1" \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null
+    mkdir -p certs && cp $1.pem certs/test-$1.pem
+}
+# issue NAME KEY ISSUER ca|leaf: a certificate signed by ISSUER's key
+issue() {
+    openssl req -newkey $2 -nodes -keyout $1.key -out $1.csr -subj "/CN=$1" 2>/dev/null
+    if [ $4 = ca ]; then
+        printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n' > $1.ext
+    else
+        printf 'subjectAltName=DNS:sip.test,DNS:alias.test\nextendedKeyUsage=serverAuth\n' > $1.ext
+    fi
+    openssl x509 -req -in $1.csr -CA $3.pem -CAkey $3.key -CAcreateserial -days 2 \
+        -extfile $1.ext -out $1.pem 2>/dev/null
+}
+# the server's chains: certificate files the server sends (leaf, then intermediate)
+#   mldsa  ML-DSA-65 leaf, ML-DSA-65 intermediate, ML-DSA-87 root: quantum-safe
+#   rsa    RSA-2048 leaf under a P-256 root, as most providers
+#   p384   P-384 leaf under a P-384 root: a stopgap, not quantum-safe
+#   mixed  ML-DSA-65 leaf under an RSA-3072 intermediate under the ML-DSA-87 root
+root mldsa-root ML-DSA-87
+issue mldsa-int ML-DSA-65 mldsa-root ca
+issue mldsa-leaf ML-DSA-65 mldsa-int leaf
+cat mldsa-leaf.pem mldsa-int.pem > mldsa.crt && cp mldsa-leaf.key mldsa.key
+root p256-root "ec -pkeyopt ec_paramgen_curve:P-256"
+issue rsa-leaf rsa:2048 p256-root leaf
+cp rsa-leaf.pem rsa.crt && cp rsa-leaf.key rsa.key
+root p384-root "ec -pkeyopt ec_paramgen_curve:P-384"
+issue p384-leaf "ec -pkeyopt ec_paramgen_curve:P-384" p384-root leaf
+cp p384-leaf.pem p384.crt && cp p384-leaf.key p384.key
+issue rsa-int rsa:3072 mldsa-root ca
+issue mixed-leaf ML-DSA-65 rsa-int leaf
+cat mixed-leaf.pem rsa-int.pem > mixed.crt && cp mixed-leaf.key mixed.key
 # the server's TLS, narrowed: OpenSSL's own config, read by Kamailio's TLS module
 for g in classic:x25519:secp256r1 p384:secp384r1 p256mlkem:SecP256r1MLKEM768; do
     printf 'openssl_conf = conf\n[conf]\nssl_conf = ssl\n[ssl]\nsystem_default = groups\n[groups]\nGroups = %s\n' \
@@ -67,15 +101,18 @@ for g in classic:x25519:secp256r1 p384:secp384r1 p256mlkem:SecP256r1MLKEM768; do
 done
 cd - >/dev/null
 
-kam_start() { # pq | classic | tls12 | p384 | p256mlkem, then kamailio.cfg defines (NO_RR)
+# kam_start GROUPS [DEFINES]: GROUPS pq | classic | tls12 | p384 | p256mlkem; the
+# certificate chain $CHAIN (mldsa unless set), then kamailio.cfg defines (NO_RR)
+kam_start() {
     method=TLSv1.2+; [ "$1" = tls12 ] && method=TLSv1.2
+    chain=${CHAIN:-mldsa}
     cat > $W/tls.cfg <<EOF
 [server:default]
 method = $method
 verify_certificate = no
 require_certificate = no
-certificate = $W/server.crt
-private_key = $W/server.key
+certificate = $W/$chain.crt
+private_key = $W/$chain.key
 
 [client:default]
 verify_certificate = no
@@ -148,7 +185,8 @@ echo "  alice: $ra"; echo "  bob: $rb"
 grep -h "t48pq: TLS to" $W/alice/log | head -1 | sed 's/^/  log: /'
 check "registered over a post-quantum key exchange (mode off)" '[ "$ra" = "1 X25519MLKEM768 True -" ]'
 check "registered over a post-quantum key exchange (quantum-safe only)" '[ "$rb" = "1 X25519MLKEM768 True -" ]'
-check "the log names the key exchange" '[ "$(seen alice "t48pq: TLS to sip.test (127.0.0.1:5061): X25519MLKEM768, quantum-safe")" -ge 1 ]'
+check "the log names the key exchange and the server's chain" \
+    '[ "$(seen alice "t48pq: TLS to sip.test (127.0.0.1:5061): X25519MLKEM768, server ML-DSA-65 under ML-DSA-87, quantum-safe$")" -ge 1 ]'
 check "quantum-safe only: every request goes through the server over TLS" 'grep -q ";outbound=\"sip:sip.test;transport=tls\"" $W/bob/run/accounts'
 echo "-- alice calls bob"
 if pq_call call $W alice bob pq; then pass "a call to a quantum-safe only account: SRTP, quantum-safe both sides"; else fail "a call to a quantum-safe only account: SRTP, quantum-safe both sides"; fi
@@ -247,6 +285,8 @@ ra=$(regline alice); rb=$(regline bob)
 echo "  alice: $ra"; echo "  bob: $rb"
 grep -h "t48pq: .*refused\|Register:" $W/bob/log | head -2 | sed 's/^/  log: /'
 check "mode off: registered over x25519, not quantum-safe" '[ "$ra" = "1 x25519 False -" ]'
+check "a classic server still connects, and the log names its group" \
+    '[ "$(seen alice "TLS to sip.test (127.0.0.1:5061): x25519, server ML-DSA-65 under ML-DSA-87, not quantum-safe: classical key exchange$")" -ge 1 ]'
 check "quantum-safe only: not registered" '[ "${rb%% *}" = 0 ]'
 check "quantum-safe only: a client that arrives later is told why" '[ "${rb##* }" = t48pq,refused,x25519 ]'
 check "quantum-safe only: refused before anything was sent, with the reason" \
@@ -283,7 +323,9 @@ for m in "tls12|1 x25519 False -|0 - False t48pq,refused,x25519" \
          "p384|1 secp384r1 False -|0 - False t48pq,refused,secp384r1" \
          "p256mlkem|1 SecP256r1MLKEM768 True -|1 SecP256r1MLKEM768 True -"; do
     mode=${m%%|*}; rest=${m#*|}; want_a=${rest%%|*}; want_b=${rest#*|}
-    kam_start $mode
+    # ML-DSA has no TLS 1.2; these two are classic anyway
+    CHAIN=; [ $mode = tls12 ] || [ $mode = p384 ] && CHAIN=rsa
+    CHAIN=$CHAIN kam_start $mode
     instance alice "$HOST_BARESIP" 5091 440 tls compulsory off
     instance bob "$HOST_BARESIP" 5093 1000 tls compulsory on
     settle alice; settle bob
@@ -307,6 +349,35 @@ for c in "udp compulsory" "tcp optional" "tls dtls"; do
     stop
 done
 kam_stop
+
+echo "== 5. a post-quantum key exchange, a server chain that is not all ML-DSA"
+for c in "rsa|RSA-2048 under ECDSA P-256" "p384|ECDSA P-384" "mixed|ML-DSA-65 under RSA-3072 and ML-DSA-87"; do
+    chain=${c%%|*}; desc=${c#*|}
+    CHAIN=$chain kam_start pq
+    instance alice "$HOST_BARESIP" 5091 440 tls compulsory off
+    instance bob "$HOST_BARESIP" 5093 1000 tls compulsory on
+    settle alice; settle bob
+    ra=$(regline alice); rb=$(regline bob)
+    echo "  $chain: alice $ra; bob $rb"
+    grep -h "t48pq: TLS to" $W/alice/log | head -1 | sed 's/^/  log: /'
+    check "$chain: mode off registered, not quantum-safe" '[ "$ra" = "1 X25519MLKEM768 False -" ]'
+    check "$chain: the log says what is classical" \
+        '[ "$(seen alice "TLS to sip.test (127.0.0.1:5061): X25519MLKEM768, server $desc, not quantum-safe: classical server authentication$")" -ge 1 ]'
+    check "$chain: quantum-safe only not registered, and a late client told why" \
+        '[ "$rb" = "0 - False t48pq,refused,server $desc" ]'
+    check "$chain: quantum-safe only refused before anything was sent" \
+        '[ "$(seen bob "REGISTER to sip.test (127.0.0.1:5061) refused: server $desc, not quantum-safe")" -ge 1 ] && ! grep -q "REGISTER bob" $W/kamailio.log'
+    stop
+    if [ $chain = rsa ]; then
+        echo "-- mode off: alice calls bob over the RSA chain"
+        instance alice "$HOST_BARESIP" 5091 440 tls compulsory off
+        instance bob "$HOST_BARESIP" 5093 1000 tls compulsory off
+        settle alice; settle bob
+        if pq_call call $W alice bob classic; then pass "rsa: an SRTP call, not shown quantum-safe"; else fail "rsa: an SRTP call, not shown quantum-safe"; fi
+        stop
+    fi
+    kam_stop
+done
 
 echo "failures: $FAILS"
 [ $FAILS = 0 ]

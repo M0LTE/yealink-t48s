@@ -114,8 +114,8 @@ static X509 *self_signed(EVP_PKEY *key, const char *cn, bool mldsa)
 		goto out;
 	if (!X509_set_pubkey(x, key))
 		goto out;
-	/* ML-DSA signs the message itself: no digest */
-	if (!X509_sign(x, key, mldsa ? NULL : EVP_sha256()))
+	/* ML-DSA signs the message itself: no digest; P-384 with SHA-384 */
+	if (!X509_sign(x, key, mldsa ? NULL : EVP_sha384()))
 		goto out;
 	ok = true;
  out:
@@ -219,12 +219,14 @@ int keys_ephemeral_mldsa(EVP_PKEY **key, X509 **cert)
 }
 
 
-/* a P-256 key and certificate, made at each start, for far ends that are
+/* a P-384 key and certificate, made at each start, for far ends that are
  * not phones like this one: DTLS 1.2 has no ML-DSA, and other DTLS-SRTP
- * stacks read one fingerprint */
+ * stacks read one fingerprint. P-384, not P-256: a stopgap against an
+ * attacker on 256-bit curves (docs/e2e.md), and taken by baresip, Chrome
+ * (BoringSSL) and Firefox (NSS) alike */
 int keys_classic(EVP_PKEY **key, X509 **cert)
 {
-	EVP_PKEY *k = EVP_EC_gen("P-256");
+	EVP_PKEY *k = EVP_EC_gen("P-384");
 	X509 *x;
 
 	if (!k)

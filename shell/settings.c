@@ -1222,8 +1222,9 @@ static void build_sipadv(const char *arg)
     /* media encryption (issue #78, docs/sip.md#srtp) */
     add_stored(R_CHOICE, "SRTP", f, "srtp", "off", 0)->choices = "off|optional|compulsory|dtls";
     /* only quantum-safe calls, each level with the one before (docs/sip.md#quantum-safe, docs/e2e.md): to the
-     * server (TLS, a post-quantum key exchange, SRTP Compulsory), end to end (DTLS-SRTP over DTLS 1.3 with
-     * ML-KEM), and verified (the far end's code confirmed or its key remembered) */
+     * server (TLS, a post-quantum key exchange, a server certificate chain all ML-DSA, SRTP Compulsory), end
+     * to end (DTLS-SRTP over DTLS 1.3 with ML-KEM), and verified (the far end's code confirmed or its key
+     * remembered) */
     add_stored(R_CHOICE, "Quantum-safe only", f, "quantum_safe_only", "off", 0)->choices = "off|on|e2e|verified";
 }
 
