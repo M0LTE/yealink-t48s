@@ -330,10 +330,13 @@ refused() {
         pass "$1: $2, check, install and kernel refused, nothing written" || fail "$1: $(info message)"
 }
 
-# the image as built today: the placeholder has no key, so no signature is asked for
-T48_RELEASE_KEYS=$HERE/buildroot/board/t48s/rootfs-overlay/etc/t48-release-keys.pem
+# an image from before the release key: the placeholder has no key, so no signature is asked for
+printf '# SPDX-License-Identifier: AGPL-3.0-or-later\n# PLACEHOLDER: no key yet.\n' > "$T/placeholder.pem"
+T48_RELEASE_KEYS=$T/placeholder.pem
 export T48_RELEASE_KEYS
 t48-verify -k "$T48_RELEASE_KEYS" && fail "the placeholder holds a key"
+# the image as built now: the key file in the tree holds a key t48-verify reads
+t48-verify -k "$HERE/buildroot/board/t48s/rootfs-overlay/etc/t48-release-keys.pem" && pass "the tree's key file holds a release key" || fail "the tree's key file does not read"
 pubs v7 "" "$T/sys7.img" "$T/k7.uimg"
 $UPD check >/dev/null && [ "$(info latest)" = v7 ] && pass "the placeholder key file holds no key: an unsigned release is taken, as before #108" || fail "placeholder: $(info message)"
 # and an image with no key does not look at the signature file at all

@@ -268,6 +268,13 @@ The shell learns all this from t48ctrl's events ([Control interface](#control-in
 | Quantum-safe only, the server restricted to x25519 and P-256 | refused after the handshake, before anything was sent; `PQ test: not quantum-safe` in red; a call from it showed Not quantum-safe and sent nothing. Still so after baresip and the shell restarted (that build refused the connection; this one refuses each request on it) |
 | The builds after review (the last `20261205-pq4`, with `srtp-pq`), a call to the echo bot | Encrypted and Quantum-safe to server, audio both ways |
 
+**Again on 2026-12-06**, testing build `20261206-c397d39` (the whole chain must be ML-DSA), installed through the signed channel:
+
+| Check | Result |
+|---|---|
+| The test server (ML-DSA-65 leaf under an ML-DSA-87 root, IP address in the certificate) | `X25519MLKEM768, server ML-DSA-65 under ML-DSA-87, quantum-safe`; registered |
+| A real provider over TLS | `x25519, server RSA-4096 under RSA-2048, not quantum-safe: classical key exchange and server authentication` |
+
 ![On the phone: the account, then refused](img/quantum-safe-on-phone-accounts.png) ![A call to the echo bot](img/quantum-safe-on-phone-call.png)
 
 ![An account that is quantum-safe](img/phone-idle-quantum-safe.png) ![A quantum-safe call](img/phone-in-call-quantum-safe.png)

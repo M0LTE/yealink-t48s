@@ -44,7 +44,7 @@ prepare() {
     chmod 600 "$KEYS"
     # the host key (ECDSA P-521): kept if there is one, made if not; the old Ed25519 one is dropped
     [ -s "$HOSTKEY" ] || { rm -f "$HOSTKEY"; dropbearkey -t ecdsa -s 521 -f "$HOSTKEY" >/dev/null 2>&1; }
-    [ -s "$HOSTKEY" ] && rm -f "$KEEP/host_ed25519"
+    [ -s "$HOSTKEY" ] && rm -f "$KEEP/host_ed25519" "$KEEP/host_ed25519.pub"
     # a development build's own keys are always in the list
     if is_dev; then
         while IFS= read -r line; do
