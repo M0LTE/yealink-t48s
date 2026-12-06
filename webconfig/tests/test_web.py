@@ -1605,7 +1605,7 @@ class Paired(unittest.TestCase):
     def test_80_access(self):
         b, p = self.b, self.p
         with open(os.path.join(p.access, "status"), "w") as f:
-            f.write("dev=no\nssh=off\nhost_key=SHA256:abcDEF123 (ed25519)\ndoor=closed\nkeys=0\n")
+            f.write("dev=no\nssh=off\nhost_key=SHA256:abcDEF123 (ecdsa)\ndoor=closed\nkeys=0\n")
         page = b.get("/access").body
         self.assertIn("SHA256:abcDEF123", page)
         self.assertIn(">Turn on<", page)
@@ -1645,11 +1645,11 @@ class Paired(unittest.TestCase):
         self.assertIn("SSH is off", self.ok("/access/key-add", {"keys": KEY1}, "/access"))
         self.assertIn("SSH off", b.get("/").body)
         with open(os.path.join(p.access, "status"), "w") as f:
-            f.write("dev=yes\nssh=on\nhost_key=SHA256:abcDEF123 (ed25519)\ndoor=closed\nkeys=1\n")
+            f.write("dev=yes\nssh=on\nhost_key=SHA256:abcDEF123 (ecdsa)\ndoor=closed\nkeys=1\n")
         self.assertNotIn("SSH is off", self.ok("/access/key-add", {"keys": KEY2}, "/access"))
         self.assertIn("SSH on", b.get("/").body)
         with open(os.path.join(p.access, "status"), "w") as f:
-            f.write("dev=no\nssh=off\nhost_key=SHA256:abcDEF123 (ed25519)\ndoor=closed\nkeys=2\n")
+            f.write("dev=no\nssh=off\nhost_key=SHA256:abcDEF123 (ecdsa)\ndoor=closed\nkeys=2\n")
         self.ok("/access/keys-forget", {"sure": "yes"}, "/access")
         # a second browser, signed out from the first
         other = Browser(p).pair()

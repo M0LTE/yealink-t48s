@@ -35,6 +35,17 @@ grep -q 'openssl rehash' "$BR/package/ca-certificates/ca-certificates.mk" &&
     grep -q "^LIBOPENSSL_VERSION = $OSSL_VERSION\$" "$BR/package/libopenssl/libopenssl.mk" &&
     grep -q "$OSSL_SHA256  openssl-$OSSL_VERSION" "$BR/package/libopenssl/libopenssl.hash" ||
     { echo "could not set OpenSSL $OSSL_VERSION in $BR/package/libopenssl" >&2; exit 1; }
+# dropbear 2026.94 rather than the release's 2026.91: later security fixes
+# (authorized_keys parsing, X11, memory use). It has the ML-KEM hybrid key
+# exchange (mlkem768x25519-sha256), on by default; OpenSSH 10 picks it.
+DB_VERSION=2026.94
+DB_SHA256=e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
+sed -i "s/^DROPBEAR_VERSION = .*/DROPBEAR_VERSION = $DB_VERSION/" "$BR/package/dropbear/dropbear.mk"
+sed -i "s/^sha256 .* dropbear-.*\.tar\.bz2\$/sha256  $DB_SHA256  dropbear-$DB_VERSION.tar.bz2/" \
+    "$BR/package/dropbear/dropbear.hash"
+grep -q "^DROPBEAR_VERSION = $DB_VERSION\$" "$BR/package/dropbear/dropbear.mk" &&
+    grep -q "$DB_SHA256  dropbear-$DB_VERSION" "$BR/package/dropbear/dropbear.hash" ||
+    { echo "could not set dropbear $DB_VERSION in $BR/package/dropbear" >&2; exit 1; }
 OUT="$WORK/output"
 make -C "$BR" O="$OUT" BR2_EXTERNAL="$EXT" t48s_defconfig >/dev/null
 # T48S_BR_FRAGMENT: a file of options laid over the defconfig (configs/kernel6.fragment)
