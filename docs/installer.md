@@ -42,10 +42,13 @@ T48S.rom  T48S.bin  T48S.rfs  README.txt      what U-Boot starts (live-image.md)
 install/T48S-kernel.uimg                      goes into the kernel partition
 install/system.img                            goes into system slot A
 install/SHA256SUMS
+install/SHA256SUMS.sig                        signed with the release key (releasing.md)
 t48s-backup/                                  made on the phone
 ```
 
 On a T46S the stick holds `T46S.rom`, `T46S.bin`, `T46S.rfs` and `install/T46S-kernel.uimg`, and the backup goes in `t46s-backup/`. Each phone's U-Boot asks for its own model's files, and the installer looks only for its own: a T48S stick is no stick to a T46S.
+
+The installer does not check `install/SHA256SUMS.sig`: it runs from the stick it would be checking, so a stick that was tampered with would bring its own installer. Check the zip before making the stick instead: the release's `SHA256SUMS` lists it and `SHA256SUMS.sig` signs that ([releasing.md](releasing.md#checking-a-release-by-hand)).
 
 `t48-install` takes the first FAT partition of a USB disk that holds this model's `.rom` (`T48S.rom`) and mounts it on `/run/t48-stick`.
 

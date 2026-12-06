@@ -88,7 +88,7 @@ Issue [#80](https://github.com/M0LTE/yealink-t48s/issues/80). The runit service 
 - **On a phone started from a USB stick** it asks the app feed only.
 - **Off** under Settings, Update, Daily check, on the web setup page's Update page (both also on a phone that is not installed, and while an update runs), or `daily=off` in `/data/config/update`. The only traffic is two small files from the channel and the feed's index.
 
-**Channels.** A channel is a folder on a web server with `VERSION` (one line), `SHA256SUMS`, `system.img`, and a kernel per model: `T48S-kernel.uimg`, `T46S-kernel.uimg`. The system image is the same for both; each phone fetches the kernel named for its model (`t48-model`) and writes it only if the image's own name says that model. A T46S takes nothing from a channel without `T46S-kernel.uimg` (`No release for this phone`): such a release predates its support ([models.md](models.md)).
+**Channels.** A channel is a folder on a web server with `VERSION` (one line), `SHA256SUMS`, `SHA256SUMS.sig`, `system.img`, and a kernel per model: `T48S-kernel.uimg`, `T46S-kernel.uimg`. The system image is the same for both; each phone fetches the kernel named for its model (`t48-model`) and writes it only if the image's own name says that model. A T46S takes nothing from a channel without `T46S-kernel.uimg` (`No release for this phone`): such a release predates its support ([models.md](models.md)).
 
 | Channel | What | Where |
 |---|---|---|
@@ -96,7 +96,22 @@ Issue [#80](https://github.com/M0LTE/yealink-t48s/issues/80). The runit service 
 | `testing` | the newest build of `main`, the rolling pre-release `system-latest` | `.../releases/download/system-latest` |
 | a URL | the owner's own builds | any `http://` or `https://` folder with these files |
 
-Downloads use HTTPS with the image's own certificate list, and each file is compared with its SHA-256 in `SHA256SUMS` before anything is written. Releases are not signed yet: the check proves the download is whole, and HTTPS that it came from GitHub.
+Downloads use HTTPS with the image's own certificate list, and each file is compared with its SHA-256 in `SHA256SUMS` before anything is written.
+
+**Signatures** (issue [#108](https://github.com/M0LTE/yealink-t48s/issues/108)). `SHA256SUMS.sig` is `SHA256SUMS` signed with the release key, ML-DSA-65, so a release does not rest on GitHub's classical TLS certificate. An image whose `/etc/t48-release-keys.pem` holds a key (`t48-verify -k` decides, for the phone and CI alike) checks it before it believes `SHA256SUMS`, on every channel, for check, install and kernel alike, and stops before anything is downloaded or written. The signed list must name `VERSION`, and `VERSION`'s `time=` line (when the release was built) must not be before the running image's (`/etc/t48-release`):
+
+| Refusal | Cause |
+|---|---|
+| `Release not signed. Try again later` | no `SHA256SUMS.sig` in the channel |
+| `Bad release signature. Try again later` | no signature in it verifies `SHA256SUMS` with a key the image holds |
+| `Checksum mismatch` | `VERSION` is missing from the signed `SHA256SUMS`, or not what it says |
+| `Release not dated. Try again later` | the signed `VERSION` has no `time=` |
+| `Older than the running release` | built before the running image, on whichever channel: a phone does not go back to an older signed release |
+| `Release key unreadable. Install from a USB stick` | the image's key file does not read |
+
+The daily check logs them as `firmware refused (not signed)`, `(bad signature)`, `(not dated)` or `(older than running)`. `VERSION`, `SHA256SUMS` and the signature are each refused over 64 KB. A release is uploaded `SHA256SUMS` first, then its signature, so a phone that checks in between is refused once and finds it whole the next time. Signatures carry a context string, `t48 channel v1` for a channel and `t48 stick v1` for a stick's `install/SHA256SUMS`, so neither passes for the other. Downloads go into a new folder only root can write, and the file whose SHA-256 is checked is the one written.
+
+What a signature cannot do: a mirror or network that serves an old but genuine release, or nothing at all, can keep a phone on the release it has (no newer one is ever seen); without signed timestamps there is no telling. The system image and the kernel are two installs, each checked against the channel's signed list at the time, so if the channel moves between them they come from different releases, both signed; the next check offers the other. Going back on purpose is by hand: `t48-update install FILE SHA256` and `kernel FILE SHA256` check only the SHA-256 given. An image without a key checks no signature, as images from before #108 never do; a URL channel on an image with a key needs releases signed with that key. Keys, rollout and changing keys: [releasing.md](releasing.md#the-release-key).
 
 **System image.** It is written to the other slot and read back. At the next start it gets one try, and the try is counted before it starts. If the phone is still up a minute later with the shell running, and, with a cable in, has an address, that slot becomes the active one. With a cable in the LAN jack and still no address three minutes in, the phone restarts and goes back to the slot that worked, and the last result says `... had no network, went back`: a build that loses the network falls back by itself. Only a slot on trial is judged so: one standing in for a slot that did not start has nowhere better to go. With no cable in the LAN jack there is no verdict on the network. If not (it hangs and the watchdog resets it, it does not mount, or the phone is restarted within the minute) the next start goes back to the slot that worked. Nobody has to be at the phone. The result is kept and shown as the last result: `20261124-ac7a8f4 installed`, or `20261124-ac7a8f4 did not start, went back`.
 

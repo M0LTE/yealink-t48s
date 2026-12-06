@@ -11,7 +11,7 @@ FREE = clang --target=armv6-linux-gnueabi -march=armv6 -mfloat-abi=soft -marm -O
        -ffreestanding -fno-builtin -nostdlib -fuse-ld=lld
 MUSLCC = $(CROSS_CC) -Os -Wall
 
-all: fbtest fbswap.so envexec fbinfo tap sertest usbinit membanner cpubench keytest touchtest apmcap t48rec t48play t48mix nandread nandrestore t48-watchdog t48-keys t48-meter t48-linkd
+all: fbtest fbswap.so envexec fbinfo tap sertest usbinit membanner cpubench keytest touchtest apmcap t48rec t48play t48mix nandread nandrestore t48-watchdog t48-keys t48-meter t48-linkd t48-verify
 
 fbtest: fbtest.c
 	$(FREE) -static -Wl,-e,_start -o $@ $<
@@ -43,6 +43,16 @@ t48-linkd: t48-linkd.c linkwatch.h
 t48-meter: t48-meter.c
 	$(MUSLCC) -static -o $@ $<
 
+# The release signature check for t48-update (issue #108, docs/install.md):
+# mldsa-native's portable C, verify only. tools/test-update.sh builds the same
+# for the PC with MLDSA_FLAGS.
+MLDSA = third_party/mldsa-native
+MLDSA_SRC = $(wildcard $(MLDSA)/src/*.c $(MLDSA)/src/fips202/*.c)
+MLDSA_FLAGS = -I$(MLDSA) -DMLD_CONFIG_PARAMETER_SET=65 -DMLD_CONFIG_NAMESPACE_PREFIX=t48_mldsa \
+	-DMLD_CONFIG_NO_KEYPAIR_API -DMLD_CONFIG_NO_SIGN_API -DMLD_CONFIG_NO_RANDOMIZED_API
+t48-verify: t48-verify.c $(MLDSA_SRC)
+	$(MUSLCC) -static $(MLDSA_FLAGS) -o $@ t48-verify.c $(MLDSA_SRC)
+
 # The keypad for the first stage's rescue menu (issue #32)
 t48-keys: t48-keys.c
 	$(MUSLCC) -static -o $@ $<
@@ -64,7 +74,7 @@ t48mix: t48mix.c
 	$(MUSLCC) -static -o $@ $<
 
 clean:
-	rm -f fbtest fbswap.so envexec fbinfo tap sertest usbinit membanner cpubench keytest touchtest apmcap t48rec t48play t48mix
+	rm -f fbtest fbswap.so envexec fbinfo tap sertest usbinit membanner cpubench keytest touchtest apmcap t48rec t48play t48mix t48-verify
 
 membanner: membanner.c gen/fonts.h
 	$(MUSLCC) -o $@ membanner.c
