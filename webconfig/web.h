@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include "shell.h"   /* the settings store (config.c), the manifests, and where things live (opt) */
 
 /* where the web page's own things are, beside the shell's (opt) */
@@ -17,6 +18,7 @@ struct web_options {
     const char *update;   /* t48-update */
     const char *restart;  /* what restarts the phone */
     const char *sip;      /* baresip's control socket (t48ctrl) */
+    int https_port;       /* HTTPS, once a certificate is installed (docs/web.md#https) */
 };
 extern struct web_options wopt;
 
@@ -33,10 +35,18 @@ struct session {
     long long last;       /* when it was last used, ms */
     char flash[400];      /* what the last change did, shown once on the next page */
     int flash_bad;
+    int secure;           /* its cookie was last set over HTTPS */
+};
+
+/* a connection: plain, or TLS once tls_accept has done the handshake */
+struct ssl_st;
+struct conn {
+    int fd;
+    struct ssl_st *ssl;   /* NULL: plain HTTP */
 };
 
 struct req {
-    int fd;
+    struct conn c;
     char method[8], path[128], query[256], host[128], origin[200], cookie[600], ctype[200];
     char peer[48];
     char *body;
@@ -76,6 +86,13 @@ int sessions_count(void);
 void sessions_forget_others(const struct session *keep);
 void web_stop_soon(void);                                  /* after this answer has gone: leave */
 const char *web_url(void);
+struct webcert;
+const char *web_https_state(void);                         /* on, off, broken, seed: as in the status file */
+const struct webcert *web_cert(void);                      /* the HTTPS certificate as last looked at (docs/web.md#https) */
+int web_acme_busy(void);                                   /* the ACME client is asking for one now */
+void web_acme_stop(void);                                  /* stop it and wait for it: an upload wins */
+void web_cert_reload(void);                                /* look at the folder again now, after a change */
+void redirect_plain(struct req *r, const char *path);      /* to path over plain HTTP, at the name the browser used */
 
 /* run a program and wait up to wait_ms for it; its output (both kinds) in out.
  * The exit status, or -1. With wait_ms 0 it is left running by itself, after
@@ -84,6 +101,33 @@ int run_program(char *const argv[], int wait_ms, char *out, size_t outn, int del
 void run_apply(const char *what, int wait_ms, int delay);
 int save_file(const char *path, const char *text, int mode);   /* atomic; 0 or -1 */
 char *load_file(const char *path, size_t max);                 /* malloc'd, or NULL */
+
+/* ---------- tls.c: HTTPS (docs/web.md#https) ---------- */
+
+int tls_load(const char *dir);           /* (re)load the folder's certificate and key if they changed; 1 if HTTPS can be served */
+int tls_ready(void);
+int tls_broken(void);                     /* a certificate is installed but its key or file is no good */
+int tls_accept(struct conn *c, long long deadline_ms);   /* the handshake; 0, or -1 */
+void tls_close(struct conn *c);
+ssize_t conn_recv(struct conn *c, void *buf, size_t n, long long deadline_ms);   /* >0, 0 at the end, -1 */
+int conn_send(struct conn *c, const void *p, size_t n, long long deadline_ms);  /* all of it: 0, or -1 */
+const char *tls_error(void);             /* OpenSSL's last error, one line */
+/* an uploaded certificate chain and its key (PEM), checked and put in the folder. 0, or -1 and why */
+int tls_upload(const char *dir, const char *chain, size_t clen, const char *key, size_t klen, const char **why);
+#ifdef OPENSSL_X509_H
+/* a chain and its key into the folder, the state file saying where they came from. 0, or -1 and why */
+int tls_store(const char *dir, STACK_OF(X509) *chain, EVP_PKEY *key, const char *source, const char *directory, long long tried,
+              const char **why);
+#endif
+
+/* ---------- acme.c: the ACME client, in a child process ---------- */
+
+/* Ask the CA at directory for a certificate for ip (and the DNS name it resolves back to, if
+ * any), answering HTTP-01 through files in chal_dir; certs: the owner's trusted roots. On
+ * success the certificate and key are in dir; either way the state file says how it went. 0 or -1 */
+int acme_run(const char *dir, const char *directory, const char *ip, const char *chal_dir, const char *certs);
+void acme_dns_name(const char *ip, char *out, size_t n);
+int tls_rng_ready(void);                 /* the random number generator is seeded: keys can be made */
 
 /* ---------- ctrl.c ---------- */
 

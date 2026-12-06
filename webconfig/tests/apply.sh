@@ -15,5 +15,5 @@ esac
 [ -f simdata/web.pid ] && kill -0 "$(cat simdata/web.pid)" 2>/dev/null && exit 0
 "$WEB_BIN" --listen "127.0.0.1:$WEB_PORT" --config simdata/config --state simdata/state \
     --apps simdata/installed:apps --data simdata/appdata --apply "$HERE/apply.sh" --app ./t48-app \
-    --access simdata/access --keys simdata/access/keep --run simdata/web >> web.log 2>&1 &
+    --access simdata/access --keys simdata/access/keep --run simdata/web --https simdata/https --https-port $((WEB_PORT + 1)) >> web.log 2>&1 &
 echo $! > simdata/web.pid

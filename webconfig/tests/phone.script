@@ -252,6 +252,12 @@ shot shots/web-phone-key.png
 run $B post /access/ssh to=off
 waitstate settings.value off 3000
 
+# the ACME directory set on the page is the phone's (Settings, Access, HTTPS: shell/tests/28-https.script)
+run $B post /access/acme acme=https://ca.example.com/acme/directory
+waitstate cfg.access.acme https://ca.example.com/acme/directory 3000
+run $B post /access/acme acme=
+waitstate cfg.access.acme (unset) 3000
+
 # ---- off at the screen: the page is gone, and every browser forgotten ----
 key down
 key down

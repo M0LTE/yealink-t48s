@@ -25,6 +25,7 @@
 #include "names.h"
 #include "zones.h"
 #include "e2ekeys.h"
+#include "webcert.h"
 
 #ifndef T48_VERSION
 #define T48_VERSION "development build"
@@ -321,8 +322,12 @@ void page_overview(struct req *r)
     H("</a>");
 
     int ssh = ssh_is_on();
-    H("<a class='card tile' href='/access'><h2>Access</h2><p><span class='pill %r'>SSH %r</span> %d key%r</p><p>%d browser%r paired</p></a>",
-      ssh ? "good" : "", ssh ? "on" : "off", keys_count(), keys_count() == 1 ? "" : "s", sessions_count(), sessions_count() == 1 ? "" : "s");
+    const struct webcert *wc = web_cert();
+    H("<a class='card tile' href='/access'><h2>Access</h2><p><span class='pill %r'>SSH %r</span> %d key%r</p><p>%d browser%r paired</p>"
+      "<p><span class='pill %r'>HTTPS %r</span></p></a>",
+      ssh ? "good" : "", ssh ? "on" : "off", keys_count(), keys_count() == 1 ? "" : "s", sessions_count(), sessions_count() == 1 ? "" : "s",
+      !wc->have ? "" : strcmp(web_https_state(), "on") ? "bad" : wc->mldsa ? "good" : "warn",
+      !wc->have ? "off" : strcmp(web_https_state(), "on") ? "not served" : "on");
 
     H("<a class='card tile' href='/backup'><h2>Backup</h2><p>Download or restore</p></a>");
     /* what the daily check found, worded as on the phone's home screen */
@@ -2055,6 +2060,100 @@ static int ssh_is_on(void)
     return !strcmp(access_status("dev", "no"), "yes") || !strcmp(val("access", "ssh", "off"), "on");
 }
 
+/* ---------- HTTPS (issue #112, docs/web.md#https) ---------- */
+
+/* the certificate, as on the phone's Access, HTTPS page: then the ACME directory, an upload while ACME is off, and Remove */
+static void https_card(struct req *r)
+{
+    const struct webcert *w = web_cert();
+    char acme[WEBCERT_URL_MAX + 1], exp[80];
+    long long now = webcert_now();
+    int busy = web_acme_busy();
+    snprintf(acme, sizeof acme, "%s", val("access", "acme", ""));
+    webcert_expiry_text(w, now, exp, sizeof exp);
+    int expired = w->have && !webcert_in_date(w, now), soon = webcert_soon(w, now);
+    const char *st = web_https_state();
+    int on = !strcmp(st, "on");
+    H("<div class='card' id='https'><div class='apphead'><h2>HTTPS</h2><span class='pill %r'>%r</span></div>",
+      !w->have ? "" : !on || expired ? "bad" : w->mldsa ? "good" : "warn", !w->have ? "Off" : on ? "On" : "Not served");
+    if (!w->have) H("<p class='dim'>No certificate: plain HTTP.</p>");
+    else if (!strcmp(st, "broken")) H("<p class='flash bad'>Not served: the certificate or its key is unusable. Remove it.</p>");
+    else if (!strcmp(st, "seed")) H("<p class='flash bad'>Not served: random seed not saved yet.</p>");
+    else {
+        H("<dl class='facts'><dt>Names</dt><dd>%s</dd>", w->leaf.names[0] ? w->leaf.names : w->leaf.subject);
+        H("<dt>Key</dt><dd>%r%s%r</dd>", w->mldsa ? "" : "<span class='pill warn'>", w->key_text, w->mldsa ? "" : "</span>");
+        H("<dt>Issued by</dt><dd>%s</dd>", w->leaf.issuer);
+        H("<dt>Expires</dt><dd>%r%s%r</dd>", expired ? "<span class='pill bad'>" : soon ? "<span class='pill warn'>" : "", exp,
+          expired || soon ? "</span>" : "");
+        H("<dt>From</dt><dd>%s</dd></dl>", !strcmp(w->source, "acme") ? "ACME" : !strcmp(w->source, "upload") ? "Uploaded" : "Unknown");
+    }
+    if (acme[0] && busy) H("<p class='dim'>Requesting a certificate.</p>");
+    else if (acme[0] && w->fails && w->error[0]) H("<p class='flash bad'>%s failed: %s.</p>", w->have ? "Renewal" : "Request", w->error);
+    form_begin(r, "/access/acme", "class='sub'");
+    field("ACME directory", "acme", acme, "type='url' inputmode='url' spellcheck='false' autocapitalize='none' placeholder='https://ca.example.com/acme/directory'",
+          "Empty: off. The CA's root goes under Accounts, Advanced.");
+    H("<div class='actions'><button type='submit'>Save</button></div></form>");
+    if (!acme[0]) {
+        form_begin(r, "/access/https-upload", "enctype='multipart/form-data' class='sub'");
+        H("<label class='field'><span>Certificate chain</span><input type='file' name='chain' accept='.pem,.crt,application/x-pem-file' required>"
+          "<small>PEM, the certificate first</small></label>"
+          "<label class='field'><span>Private key</span><input type='file' name='key' accept='.pem,.key,application/x-pem-file' required>"
+          "<small>PEM, no passphrase</small></label>"
+          "<div class='actions'><button class='primary' type='submit'>Upload</button>%r</div></form>",
+          r->c.ssl ? "" : "<small class='dim'>Sent unencrypted. Prefer ACME.</small>");
+    }
+    if (w->have) {
+        form_begin(r, "/access/https-remove", "class='danger'");
+        sure_box();
+        H("<button type='submit' class='bad'>Remove certificate</button></form>");
+    }
+    H("</div>");
+}
+
+static void post_acme(struct req *r)
+{
+    char url[WEBCERT_URL_MAX + 2];
+    if (!line(r, "acme", url, sizeof url) || (url[0] && !webcert_url_ok(url))) {
+        flash(r, 1, "Not saved: the ACME directory must be an https:// URL.");
+    } else if (!strcmp(url, val("access", "acme", ""))) {
+        flash(r, 0, "No change.");
+    } else {
+        set("access", "acme", url);
+        logmsg("ACME directory %s", url[0] ? "set" : "cleared");
+        flash(r, 0, url[0] ? "ACME directory saved. Requesting a certificate." : "ACME off. The certificate stays until removed or expired.");
+    }
+    redirect(r, "/access#https");
+}
+
+static void post_https_upload(struct req *r)
+{
+    size_t cl = 0, kl = 0;
+    const char *chain = form_bytes(r, "chain", &cl), *key = form_bytes(r, "key", &kl), *why = NULL;
+    if (val("access", "acme", "")[0]) flash(r, 1, "Not installed: clear the ACME directory first.");
+    else if ((web_acme_stop(), tls_upload(opt.https, chain, chain ? cl : 0, key, key ? kl : 0, &why)) < 0) flash(r, 1, "Not installed: %s.", why);
+    else {
+        web_cert_reload();
+        const struct webcert *w = web_cert();
+        logmsg("https: certificate uploaded: %s, %s", w->leaf.names, w->key_text);
+        flash(r, 0, "Certificate installed: %s.", w->key_text);
+    }
+    redirect(r, "/access#https");
+}
+
+static void post_https_remove(struct req *r)
+{
+    if (!sure(r)) { flash(r, 1, UNSURE); redirect(r, "/access#https"); return; }
+    if (webcert_remove(opt.https) < 0) { flash(r, 1, "No certificate."); redirect(r, "/access#https"); return; }
+    logmsg("https: certificate removed");
+    web_cert_reload();
+    /* over HTTPS the browser is about to lose the page, and its cookie was for HTTPS only */
+    if (r->c.ssl) redirect_plain(r, "/?e=plain");
+    else {
+        flash(r, 0, val("access", "acme", "")[0] ? "Certificate removed. Requesting a new one." : "Certificate removed.");
+        redirect(r, "/access#https");
+    }
+}
+
 static void page_access(struct req *r)
 {
     struct key k[MAX_KEYS];
@@ -2101,6 +2200,8 @@ static void page_access(struct req *r)
     }
     H("</div>");
     free(text);
+
+    https_card(r);
 
     H("<div class='card'><h2>Web setup</h2><p>%d browser%r paired. <span class='dim'>Pairing ends after 12 idle hours, a phone restart, or turning this off.</span></p>",
       sessions_count(), sessions_count() == 1 ? "" : "s");
@@ -2693,6 +2794,9 @@ const struct route routes[] = {
     {"POST", "/access/keys-forget", post_keys_forget},
     {"POST", "/access/browsers", post_browsers},
     {"POST", "/access/web-off", post_web_off},
+    {"POST", "/access/acme", post_acme},
+    {"POST", "/access/https-upload", post_https_upload},
+    {"POST", "/access/https-remove", post_https_remove},
     {"GET", "/backup", page_backup},
     {"POST", "/backup/download", post_backup_download},
     {"POST", "/backup/restore", post_backup_restore},

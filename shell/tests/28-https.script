@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Issue #112 on the screens: Settings, Access, HTTPS shows the web setup page's certificate (names, key, issuer,
+# expiry, where it came from), says when it is not ML-DSA, expires soon or renewal failed, takes the ACME directory
+# from the keyboard and removes the certificate. Uploading is in Web setup (webconfig/tests). The clock is set:
+# the test chain (tests/certs/pq-chain.pem) is valid from 1796578768 for 90 days.
+clock 1797442768
+run mkdir -p simdata/https/current simdata/web
+wait 200
+touch 700 420
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Access
+key ok
+expectstate settings.page access
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row HTTPS
+expectstate settings.value Off
+key ok
+expectstate settings.page https
+expectstate settings.info.Certificate None
+expectstate settings.row ACME_directory
+expectstate settings.notes Empty:_off._Or_upload_a_certificate_in_Web_setup
+shot shots/settings-https-none.png
+
+# ---- the ACME directory: an https URL, from the keyboard ----
+key ok
+expectstate kbd open
+type http://ca.example.com/acme/directory
+key ok
+expectstate overlay message
+expectstate overlay.title Not_an_ACME_directory
+key ok
+expectstate cfg.access.acme (unset)
+key ok
+type https://ca.example.com/acme/directory
+key ok
+expectstate overlay none
+expectstate cfg.access.acme https://ca.example.com/acme/directory
+
+# ---- a certificate from ACME, ML-DSA all the way up ----
+run cp ../tests/certs/pq-chain.pem simdata/https/current/chain.pem && cp ../tests/certs/pq-chain.pem simdata/https/current/key.pem
+run printf 'source=acme\ndirectory=https://ca.example.com/acme/directory\nlast_try=1797442000\nfails=0\nerror=\n' > simdata/https/state
+wait 1500
+expectstate settings.page https
+expectstate settings.info.Names 192.0.2.10,_phone.example.com,_2001:db8:0:0:0:0:0:1
+expectstate settings.info.Key ML-DSA-65
+expectstate settings.info.Issued_by T48_Test_PQ_Intermediate
+expectstate settings.info.Expires 2027-03-06
+expectstate settings.info.From ACME
+expectstate settings.notes Upload_a_certificate_in_Web_setup
+# whether the web page serves it, from its status file: not running, then serving
+expectstate settings.info.Served No:_web_setup_off
+run printf 'url=https://192.0.2.10/\npaired=0\nhttps=on\nacme=idle\n' > simdata/web/status
+wait 1500
+expectstate settings.info.Served Yes
+shot shots/settings-https.png
+
+# ---- five days left and the last renewal failed: both said ----
+clock 1803919168
+run printf 'source=acme\ndirectory=https://ca.example.com/acme/directory\nlast_try=1803920000\nfails=2\nerror=no answer from ca.example.com\n' > simdata/https/state
+wait 1500
+expectstate settings.info.Expires In_5_days,_2027-03-06
+expectstate settings.notes Renewal_failed:_no_answer_from_ca.example.com|Upload_a_certificate_in_Web_setup
+shot shots/settings-https-failed.png
+
+# ---- expired ----
+clock 1804354768
+run touch simdata/https/state
+wait 1500
+expectstate settings.info.Expires Expired_2027-03-06
+
+# ---- an uploaded classical certificate: labelled ----
+run cp ../tests/certs/rsa-leaf.pem simdata/https/current/chain.pem
+run printf 'source=upload\ndirectory=\nlast_try=0\nfails=0\nerror=\n' > simdata/https/state
+run ./t48-config --config simdata/config set access acme ''
+clock 1797442768
+wait 1500
+expectstate settings.info.Key RSA-2048,_not_ML-DSA
+expectstate settings.info.From Uploaded
+shot shots/settings-https-classical.png
+
+# ---- installed but not usable: said ----
+run printf 'url=http://192.0.2.10/\npaired=0\nhttps=broken\nacme=idle\n' > simdata/web/status
+wait 1500
+expectstate settings.info.Served No:_certificate_or_key_unusable
+run printf 'url=https://192.0.2.10/\npaired=0\nhttps=on\nacme=idle\n' > simdata/web/status
+wait 1500
+
+# ---- remove: asks first; it is the last row ----
+key up
+key up
+key up
+key up
+key up
+key up
+key up
+key up
+key up
+expectstate settings.row Served
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expectstate settings.row Remove_certificate
+key ok
+expectstate overlay confirm
+expectstate overlay.title Remove_the_certificate?
+key x
+expectstate overlay none
+run test -f simdata/https/current/chain.pem
+key ok
+key ok
+expectstate overlay none
+run test ! -f simdata/https/current/chain.pem
+run test ! -f simdata/https/current/key.pem
+expectstate settings.info.Certificate None
+key left
+expectstate settings.page access
+expectstate settings.row HTTPS
+expectstate settings.value Off
+# a certificate the web page serves reads On
+run mkdir -p simdata/https/current && cp ../tests/certs/pq-chain.pem simdata/https/current/chain.pem
+wait 1500
+expectstate settings.value On

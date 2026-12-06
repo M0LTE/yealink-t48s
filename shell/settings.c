@@ -31,16 +31,17 @@
 #include "dialplan.h"
 #include "certs.h"
 #include "e2ekeys.h"
+#include "webcert.h"
 
 #ifndef T48_VERSION
 #define T48_VERSION "development build"
 #endif
 
 enum page { P_ROOT, P_ACCOUNTS, P_SIP, P_SIPADV, P_CODECS, P_NET, P_TIME, P_TZ, P_SOUND, P_SCREEN, P_ACCESS, P_ABOUT, P_APPSETTINGS, P_APPCONF, P_STORE,
-             P_STOREAPP, P_THEME, P_UPDATE, P_INSTALL, P_ADVANCED, P_FWD, P_FEEDS, P_FEED, P_CERTS, P_E2EKEYS };
+             P_STOREAPP, P_THEME, P_UPDATE, P_INSTALL, P_ADVANCED, P_FWD, P_FEEDS, P_FEED, P_CERTS, P_E2EKEYS, P_HTTPS };
 static const char *const page_names[] = {"root", "accounts", "sip", "sipadvanced", "codecs", "network", "time", "timezone", "sound", "screen", "access", "about",
                                          "appsettings", "appconf", "store", "storeapp", "theme", "update", "install", "advanced", "forward",
-                                         "feeds", "feed", "certs", "e2ekeys"};
+                                         "feeds", "feed", "certs", "e2ekeys", "https"};
 
 enum row_kind { R_MENU, R_TEXT, R_CHOICE, R_TOGGLE, R_LEVEL, R_INFO, R_NOTE, R_ACTION,
                 R_HEAD };   /* a group's name above its rows: never chosen, the keys step over it */
@@ -53,7 +54,7 @@ enum action { A_NONE, A_SET_TZ, A_REFRESH, A_INSTALL, A_UPDATE, A_REMOVE, A_OPEN
               A_SSH, A_WEB, A_DOOR_OPEN, A_DOOR_SHOW, A_DOOR_CLOSE, A_FORGET_KEYS, A_ACCOUNT_REMOVE, A_SET_THEME,
               A_UPD_CHANNEL, A_UPD_CHECK, A_UPD_INSTALL, A_UPD_KERNEL, A_UPD_RESTART,
               A_FW_BACKUP, A_FW_INSTALL, A_FW_RESTORE, A_KEYTEST, A_DND, A_CERT_REMOVE, A_INSTALL_FROM,
-              A_E2E_FORGET, A_E2E_FORGET_ALL, A_E2E_KEYS_OLDER, A_E2E_KEYS_NEWER };
+              A_E2E_FORGET, A_E2E_FORGET_ALL, A_E2E_KEYS_OLDER, A_E2E_KEYS_NEWER, A_HTTPS_REMOVE };
 
 struct row {
     int kind, flags;
@@ -1393,6 +1394,45 @@ static void build_access(void)
         add_info("Paired browsers", v);
         snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "Turning off signs out every browser");
     }
+    /* its certificate (issue #112, docs/web.md#https) */
+    struct webcert w;
+    webcert_load(opt.https, &w);
+    add_menu("HTTPS", P_HTTPS, !w.have ? "Off" : !strcmp(watch_web_https(), "on") ? "On" : "Not served");
+}
+
+/* The web setup page's certificate, as on its own Access page: what it is, how ACME is going,
+ * the ACME directory, and Remove. A certificate is uploaded in Web setup. */
+static void build_https(void)
+{
+    struct webcert w;
+    char v[200];
+    long long now = webcert_now();
+    const char *acme = cfg_str("access", "acme", "");
+    snprintf(title, sizeof title, "HTTPS");
+    webcert_load(opt.https, &w);
+    if (!w.have) add_info("Certificate", "None");
+    else {
+        /* what the web page does with it, not only that it is there */
+        const char *st = watch_web_https();
+        struct row *s = add_info("Served", !strcmp(st, "on") ? "Yes" : !st[0] ? "No: web setup off" : !strcmp(st, "seed") ? "No: no random seed yet" :
+                                 !strcmp(st, "broken") ? "No: certificate or key unusable" : "No");
+        if (strcmp(st, "on")) s->flags |= F_DANGER;
+        add_info("Names", w.leaf.names[0] ? w.leaf.names : w.leaf.subject);
+        struct row *r = add_info("Key", w.key_text);
+        if (!w.mldsa) r->flags |= F_DANGER;
+        add_info("Issued by", w.leaf.issuer);
+        webcert_expiry_text(&w, now, v, sizeof v);
+        r = add_info("Expires", v);
+        if (!webcert_in_date(&w, now) || webcert_soon(&w, now)) r->flags |= F_DANGER;
+        add_info("From", !strcmp(w.source, "acme") ? "ACME" : !strcmp(w.source, "upload") ? "Uploaded" : "Unknown");
+    }
+    if (acme[0] && watch_web_acme()) snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "Requesting a certificate");
+    else if (acme[0] && w.fails && w.error[0])
+        snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, "%s failed: %s", w.have ? "Renewal" : "Request", w.error);
+    add_stored(R_TEXT, "ACME directory", "access", "acme", "", 0);
+    snprintf(add(R_NOTE, "")->value, sizeof rows[0].value, w.have || acme[0] ? "Upload a certificate in Web setup" :
+             "Empty: off. Or upload a certificate in Web setup");
+    if (w.have) add_action("Remove certificate", A_HTTPS_REMOVE, "")->flags |= F_DANGER;
 }
 
 static void build_about(void)
@@ -1850,6 +1890,7 @@ static void rebuild(void)
     case P_INSTALL: build_install(); break;
     case P_FWD: build_fwd(stack[depth].arg); break;
     case P_CERTS: build_certs(); break;
+    case P_HTTPS: build_https(); break;
     case P_E2EKEYS: build_e2ekeys(); break;
     case P_ADVANCED: build_advanced(); break;
     case P_FEEDS: build_feeds(); break;
@@ -2145,6 +2186,13 @@ static void do_action(const struct row *r)
         snprintf(ov.arg, sizeof ov.arg, "%s", r->def);
         snprintf(ov.title, sizeof ov.title, "Remove account %d?", atoi(stack[depth].arg) < 1 ? 1 : atoi(stack[depth].arg));
         break;
+    case A_HTTPS_REMOVE:
+        memset(&ov, 0, sizeof ov);
+        ov.kind = O_CONFIRM;
+        ov.act = A_HTTPS_REMOVE;
+        snprintf(ov.title, sizeof ov.title, "Remove the certificate?");
+        snprintf(ov.text, sizeof ov.text, "%s", cfg_str("access", "acme", "")[0] ? "The phone requests a new one" : "Web setup goes back to plain HTTP");
+        break;
     case A_CERT_REMOVE:
         memset(&ov, 0, sizeof ov);
         ov.kind = O_CONFIRM;
@@ -2272,6 +2320,10 @@ static void confirmed(enum action act, const char *arg)
         break;
     case A_FW_INSTALL: fw_job("install", "Installing"); break;
     case A_FW_RESTORE: fw_job("restore", "Restoring"); break;
+    case A_HTTPS_REMOVE:
+        if (webcert_remove(opt.https) == 0) logmsg("settings: the web setup page's certificate removed");
+        rebuild();
+        break;
     case A_CERT_REMOVE: {
         char dir[300];
         certs_dir(dir, sizeof dir);
@@ -2381,6 +2433,10 @@ static void kbd_done(void)
     }
     if (((kbd_row.flags & F_HOST) && !sip_host_ok(text, 0)) || ((kbd_row.flags & F_PROXY) && !sip_host_ok(text, 1))) {
         message("Not a host", "Use host or host:port, IPv6 in [ ]");
+        return;
+    }
+    if (!strcmp(kbd_row.file, "access") && !strcmp(kbd_row.key, "acme") && text[0] && !webcert_url_ok(text)) {
+        message("Not an ACME directory", "Must start with https://");
         return;
     }
     if ((kbd_row.flags & F_REGINT) && !sip_regint_ok(text)) {
@@ -3021,6 +3077,28 @@ const char *settings_state(const char *key)
     static char b[220];
     if (!strcmp(key, "settings.page")) return depth >= 0 ? page_names[stack[depth].page] : "none";
     if (!strcmp(key, "settings.rows")) { snprintf(b, sizeof b, "%d", depth >= 0 ? nrows : 0); return b; }
+    if (!strcmp(key, "settings.notes")) {
+        /* the page's notes, "|" between them */
+        size_t k = 0;
+        b[0] = 0;
+        for (int i = 0; depth >= 0 && i < nrows && k + 2 < sizeof b; i++)
+            if (rows[i].kind == R_NOTE) k += (size_t)snprintf(b + k, sizeof b - k, "%s%s", k ? "|" : "", rows[i].value);
+        for (char *p = b; *p; p++) if (*p == ' ') *p = '_';
+        return b[0] ? b : "-";
+    }
+    if (!strncmp(key, "settings.info.", 14)) {
+        /* the value of the row with that label, chosen or not (information rows never are): "-" for none */
+        for (int i = 0; depth >= 0 && i < nrows; i++) {
+            char l[sizeof rows[0].label];
+            snprintf(l, sizeof l, "%s", rows[i].label);
+            for (char *p = l; *p; p++) if (*p == ' ') *p = '_';
+            if (strcmp(l, key + 14)) continue;
+            snprintf(b, sizeof b, "%s", rows[i].value);
+            for (char *p = b; *p; p++) if (*p == ' ') *p = '_';
+            return b[0] ? b : "-";
+        }
+        return "-";
+    }
     if (!strcmp(key, "settings.row") || !strcmp(key, "settings.value")) {
         if (depth < 0 || stack[depth].sel >= nrows) return "-";
         const struct row *r = &rows[stack[depth].sel];

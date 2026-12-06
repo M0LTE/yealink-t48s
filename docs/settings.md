@@ -54,7 +54,7 @@ Plain text in `/data/config`, one file per subject, `key=value` a line, `#` for 
 | `system` | `timezone`: a name from the list (`Europe/London`), or any POSIX TZ string (`XYZ-3`) for a zone the list lacks |
 | `audio` | `ringer`, `handset`, `speaker`, `headset`: 0 to 15 |
 | `screen` | `brightness`: 1 to 10. `theme`: `switchboard` (also when missing or unknown), `directory` or `twotone`. Not on the screen: `dim_seconds` (120) and `off_seconds` (1800), how long nothing is touched before the screen dims and goes off; 0 is never. The shell picks changes to this file up within five seconds |
-| `access` | `ssh`: on or off (off when missing); `web`: the web setup page, the same ([web.md](web.md)); `t48-apply access` makes it so |
+| `access` | `ssh`: on or off (off when missing); `web`: the web setup page, the same ([web.md](web.md)); `acme`: its ACME directory URL, empty for none ([web.md](web.md#https)); `t48-apply access` makes it so |
 | `feed` | `url1` to `url7`: app feeds added after the official one, in order ([apps.md](apps.md#feeds)); `url`, the one feed of older firmware, counts as the first added. `name1` to `name7` (and `name`): the owner's name for the feed beside it |
 | `update` | `channel`: stable (also when missing), testing or a URL, set by `t48-update channel`. `daily`: on (also when missing) or off, the daily check ([install.md](install.md#the-daily-check)) |
 | `apps/ID.conf` | that app's settings, by the keys in its manifest |

@@ -27,6 +27,7 @@
  * browser, and a phone with 124 MB has better uses for its memory.
  */
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -44,6 +45,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "web.h"
+#include "webcert.h"
 #include "zones.h"
 
 #ifndef T48_VERSION
@@ -67,8 +69,9 @@ struct options opt = {
     .apply = "/usr/bin/t48-apply",
     .access = "/run/t48-access",
     .web = "/run/t48-web",
+    .https = "/data/https",
 };
-struct web_options wopt = {.iface = "eth0", .port = 80, .appcmd = "/usr/bin/t48-app", .keep = "/data/access",
+struct web_options wopt = {.iface = "eth0", .port = 80, .https_port = 443, .appcmd = "/usr/bin/t48-app", .keep = "/data/access",
                            .update = "/usr/bin/t48-update", .restart = "/sbin/reboot",
                            .sip = "/run/t48-sip/ctrl.sock"};
 
@@ -76,6 +79,12 @@ static volatile sig_atomic_t stopping;
 static int stop_soon;
 static struct session sessions[MAX_SESSIONS];
 static char url[80];              /* how a browser reaches us; "" while there is no address */
+static char bound_ip[32];         /* the address we listen on */
+static int redirecting;           /* HTTPS is served: plain HTTP sends browsers there */
+static const char *https_state = "off";   /* on, off, broken (installed, not usable), seed (waiting for the random seed) */
+static struct webcert cert;       /* what is installed, looked at once a second */
+static pid_t acme_pid;            /* the ACME client, while it runs (acme.c) */
+static long long acme_started;
 
 /* ---------- small things ---------- */
 
@@ -296,24 +305,15 @@ void H(const char *fmt, ...)
 
 /* ---------- sending ---------- */
 
-static void send_all(int fd, const char *p, size_t n)
+static void send_all(struct req *r, const char *p, size_t n)
 {
-    long long end = now_ms() + REQUEST_MS;
-    while (n) {
-        struct pollfd pf = {fd, POLLOUT, 0};
-        if (poll(&pf, 1, 1000) <= 0) { if (now_ms() > end) return; continue; }
-        ssize_t k = send(fd, p, n, MSG_NOSIGNAL);
-        if (k < 0 && (errno == EAGAIN || errno == EINTR)) continue;
-        if (k <= 0) return;
-        p += k;
-        n -= (size_t)k;
-    }
+    conn_send(&r->c, p, n, now_ms() + REQUEST_MS);
 }
 
 static void respond(struct req *r, int status, const char *type, const char *body, size_t len)
 {
     char head[1800];
-    const char *what = status == 200 ? "OK" : status == 303 ? "See Other" : status == 400 ? "Bad Request" :
+    const char *what = status == 200 ? "OK" : status == 303 ? "See Other" : status == 307 ? "Temporary Redirect" : status == 400 ? "Bad Request" :
                        status == 403 ? "Forbidden" : status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed" :
                        status == 411 ? "Length Required" : status == 413 ? "Too Large" : "Error";
     int n = snprintf(head, sizeof head,
@@ -328,8 +328,8 @@ static void respond(struct req *r, int status, const char *type, const char *bod
         "Content-Security-Policy: default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; form-action 'self'; "
         "frame-ancestors 'none'; base-uri 'none'\r\n"
         "%s\r\n", status, what, type, len, extra_headers);
-    send_all(r->fd, head, (size_t)n);
-    if (strcmp(r->method, "HEAD")) send_all(r->fd, body, len);
+    send_all(r, head, (size_t)n);
+    if (strcmp(r->method, "HEAD")) send_all(r, body, len);
     extra_headers[0] = 0;
 }
 
@@ -569,6 +569,22 @@ void flash(struct req *r, int bad, const char *fmt, ...)
 
 void web_stop_soon(void) { stop_soon = 1; }
 const char *web_url(void) { return url; }
+const char *web_https_state(void) { return https_state; }
+const struct webcert *web_cert(void) { return &cert; }
+int web_acme_busy(void) { return acme_pid > 0; }
+static void acme_done(int status);
+void web_acme_stop(void)
+{
+    int st;
+    if (acme_pid <= 0) return;
+    kill(acme_pid, SIGTERM);
+    if (waitpid(acme_pid, &st, 0) == acme_pid) acme_done(st);
+    logmsg("acme: stopped for an upload");
+}
+void web_cert_reload(void) { webcert_load(opt.https, &cert); }
+
+/* a cookie set over HTTPS is never sent back over plain HTTP */
+static const char *secure(const struct req *r) { return r->c.ssl ? "; Secure" : ""; }
 
 /* ---------- pairing, and the status file the shell reads ---------- */
 
@@ -585,7 +601,8 @@ static void status_write(void)
 {
     static char last[400];
     char text[400], path[300];
-    int n = snprintf(text, sizeof text, "url=%s\npaired=%d\n", url, sessions_count());
+    int n = snprintf(text, sizeof text, "url=%s\npaired=%d\nhttps=%s\nacme=%s\ncert=%lld\n", url, sessions_count(), https_state,
+                     acme_pid > 0 ? "requesting" : "idle", cert.have ? cert.leaf.not_after : 0);
     if (pair.code[0])
         snprintf(text + n, sizeof text - (size_t)n, "pair_code=%s\npair_until=%ld\npair_from=%s\n", pair.code, pair.until, pair.from);
     if (!strcmp(text, last)) return;
@@ -640,7 +657,7 @@ static void pair_start(struct req *r)
     pair.until = (long)time(NULL) + PAIR_SECONDS;
     status_write();
     logmsg("pairing: a code is on the screen, asked for from %s", r->peer);
-    add_header("Set-Cookie: t48p=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d\r\n", pair.nonce, PAIR_SECONDS + 60);
+    add_header("Set-Cookie: t48p=%s; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=%d\r\n", pair.nonce, secure(r), PAIR_SECONDS + 60);
     redirect(r, "/pair");
 }
 
@@ -677,16 +694,25 @@ static void pair_finish(struct req *r)
         return;
     }
     struct session *s = session_new(r->peer);
+    s->secure = r->c.ssl != NULL;
     bad_total = 0;
     pair_clear();
     status_write();
     logmsg("pairing: a browser at %s is paired (%d now)", r->peer, sessions_count());
-    add_header("Set-Cookie: t48s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000\r\n", s->token);
-    add_header("Set-Cookie: t48p=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0\r\n");
+    add_header("Set-Cookie: t48s=%s; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=2592000\r\n", s->token, secure(r));
+    add_header("Set-Cookie: t48p=; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=0\r\n", secure(r));
     redirect(r, "/");
 }
 
 #define HTTP_NOTE "Plain HTTP: readable by anyone on this network, passwords included."
+#define CLASSIC_NOTE "HTTPS with a classical certificate: not quantum-safe."
+
+/* what the footer says about the connection: nothing over HTTPS with an ML-DSA certificate */
+static void transport_note(const struct req *r)
+{
+    if (!r->c.ssl) H("<p class='note warn'>%s</p>", HTTP_NOTE);
+    else if (!cert.mldsa) H("<p class='note warn'>%s</p>", CLASSIC_NOTE);
+}
 
 static void lone_begin(const char *title)
 {
@@ -698,7 +724,9 @@ static void lone_begin(const char *title)
 
 static void lone_end(struct req *r)
 {
-    H("</div><p class='note warn'>%s</p></main></body></html>", HTTP_NOTE);
+    H("</div>");
+    transport_note(r);
+    H("</main></body></html>");
     send_page(r, 200);
 }
 
@@ -712,6 +740,7 @@ static void page_welcome(struct req *r)
     else if (!strcmp(e, "tries")) H("<p class='flash bad'>Five wrong tries. Request a new code.</p>");
     else if (!strcmp(e, "gone")) H("<p class='flash bad'>Code expired or refused. Request a new one.</p>");
     else if (!strcmp(e, "out")) H("<p class='flash'>Signed out.</p>");
+    else if (!strcmp(e, "plain")) H("<p class='flash'>HTTPS off. Pair again over plain HTTP.</p>");
     H("<p>The phone shows a six-digit code. Enter it here.</p>"
       "<form method='post' action='/pair/start'><button class='primary' type='submit'>Show code</button></form>"
       "<p class='dim small'>Not shown during a call or in an app.</p>");
@@ -760,9 +789,10 @@ void page_begin(struct req *r, const char *title, const char *nav)
 
 void page_end(struct req *r)
 {
-    H("<footer><p class='note warn'>%s</p><p class='dim small'>Firmware %s. AGPL-3.0-or-later. "
-      "<a href='https://github.com/M0LTE/yealink-t48s'>Source</a></p></footer>"
-      "</main></div></body></html>", HTTP_NOTE, T48_VERSION);
+    H("<footer>");
+    transport_note(r);
+    H("<p class='dim small'>Firmware %s. AGPL-3.0-or-later. <a href='https://github.com/M0LTE/yealink-t48s'>Source</a></p></footer>"
+      "</main></div></body></html>", T48_VERSION);
     send_page(r, 200);
 }
 
@@ -803,11 +833,8 @@ static int read_request(struct req *r, char **keep)
     long long deadline = now_ms() + REQUEST_MS;
 
     while (!end) {
-        struct pollfd pf = {r->fd, POLLIN, 0};
         if (got >= sizeof head - 1) return 413;
-        if (now_ms() > deadline || poll(&pf, 1, 2000) < 0) return 400;
-        if (!pf.revents) continue;
-        ssize_t k = recv(r->fd, head + got, sizeof head - 1 - got, 0);
+        ssize_t k = conn_recv(&r->c, head + got, sizeof head - 1 - got, deadline);
         if (k <= 0) return 400;
         got += (size_t)k;
         head[got] = 0;
@@ -845,10 +872,7 @@ static int read_request(struct req *r, char **keep)
         char sink[4096];
         long left = clen - (long)body_have;
         while (left > 0) {
-            struct pollfd pf = {r->fd, POLLIN, 0};
-            if (now_ms() > deadline || poll(&pf, 1, 2000) < 0) return 400;
-            if (!pf.revents) continue;
-            ssize_t k = recv(r->fd, sink, left < (long)sizeof sink ? (size_t)left : sizeof sink, 0);
+            ssize_t k = conn_recv(&r->c, sink, left < (long)sizeof sink ? (size_t)left : sizeof sink, deadline);
             if (k <= 0) return 400;
             left -= k;
         }
@@ -862,10 +886,7 @@ static int read_request(struct req *r, char **keep)
     if (body_have > (size_t)clen) body_have = (size_t)clen;
     memcpy(r->body, end + 4, body_have);
     while (body_have < (size_t)clen) {
-        struct pollfd pf = {r->fd, POLLIN, 0};
-        if (now_ms() > deadline || poll(&pf, 1, 2000) < 0) return 400;
-        if (!pf.revents) continue;
-        ssize_t k = recv(r->fd, r->body + body_have, (size_t)clen - body_have, 0);
+        ssize_t k = conn_recv(&r->c, r->body + body_have, (size_t)clen - body_have, deadline);
         if (k <= 0) return 400;
         body_have += (size_t)k;
     }
@@ -874,6 +895,54 @@ static int read_request(struct req *r, char **keep)
     if (!strncasecmp(r->ctype, "multipart/form-data", 19)) parse_multipart(r);
     else if (strlen(r->body) == r->blen) parse_urlencoded(r);
     return 0;
+}
+
+/* HTTP-01 (acme.c): the CA asks for what the ACME client left, by its token. Nothing else is there. */
+static void acme_challenge(struct req *r)
+{
+    const char *t = r->path + 28;
+    char path[400];
+    size_t n = strlen(t);
+    if (!n || n > 128 || strspn(t, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != n) {
+        respond(r, 404, "text/plain", "", 0);
+        return;
+    }
+    snprintf(path, sizeof path, "%s/acme/%s", opt.web, t);
+    char *v = load_file(path, 300);
+    if (!v) { respond(r, 404, "text/plain", "", 0); return; }
+    logmsg("acme: the CA's check from %s answered", r->peer);
+    respond(r, 200, "text/plain", v, strlen(v));
+    free(v);
+}
+
+/* the host part of what the browser asked for, without its port; our address if it is not a plain name */
+static void request_host(const struct req *r, char *host, size_t hn)
+{
+    const char *h = r->host;
+    size_t n = h[0] == '[' ? (strchr(h, ']') ? (size_t)(strchr(h, ']') - h) + 1 : 0) : strcspn(h, ":");
+    snprintf(host, hn, "%.*s", (int)n, h);
+    if (!host[0] || strspn(host, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-:[]") != strlen(host))
+        snprintf(host, hn, "%s", bound_ip);
+}
+
+void redirect_plain(struct req *r, const char *path)
+{
+    char host[130], where[400];
+    request_host(r, host, sizeof host);
+    if (wopt.port != 80) snprintf(where, sizeof where, "http://%s:%d%s", host, wopt.port, path);
+    else snprintf(where, sizeof where, "http://%s%s", host, path);
+    redirect(r, where);
+}
+
+/* plain HTTP once a certificate is in: the same page over HTTPS, at the name the browser used */
+static void to_https(struct req *r)
+{
+    char host[130], port[8] = "", where[700];
+    request_host(r, host, sizeof host);
+    if (wopt.https_port != 443) snprintf(port, sizeof port, ":%d", wopt.https_port);
+    snprintf(where, sizeof where, "https://%s%s%s%s%s", host, port, r->path, r->query[0] ? "?" : "", r->query);
+    add_header("Location: %s\r\n", where);
+    respond(r, 307, "text/plain", "", 0);
 }
 
 static void handle(struct req *r)
@@ -886,6 +955,9 @@ static void handle(struct req *r)
         return;
     }
     int post = !strcmp(r->method, "POST");
+
+    if (!post && !strncmp(r->path, "/.well-known/acme-challenge/", 28)) { acme_challenge(r); goto done; }
+    if (!r->c.ssl && redirecting) { to_https(r); goto done; }
 
     /* nothing here needs pairing, or changes anything */
     if (!post && !strcmp(r->path, "/style.css")) {
@@ -910,7 +982,7 @@ static void handle(struct req *r)
     /* a change must come from one of our own pages: a browser says where a form was sent from */
     if (post && r->origin[0]) {
         char want[160];
-        snprintf(want, sizeof want, "http://%s", r->host);
+        snprintf(want, sizeof want, "%s://%s", r->c.ssl ? "https" : "http", r->host);
         if (strcmp(r->origin, want)) {
             logmsg("refused %s from %s: sent from another site", r->path, r->peer);
             plain(r, 403, "Refused: cross-site request");
@@ -919,6 +991,12 @@ static void handle(struct req *r)
     }
 
     r->s = session_find(r);
+    /* a browser paired over plain HTTP: its cookie crossed the network in the clear, so over HTTPS it pairs again */
+    if (r->s && r->c.ssl && !r->s->secure) {
+        memset(r->s, 0, sizeof *r->s);
+        r->s = NULL;
+        status_write();
+    }
     if (!r->s) {
         if (post && !strcmp(r->path, "/pair/start")) pair_start(r);
         else if (post && !strcmp(r->path, "/pair/finish")) pair_finish(r);
@@ -943,7 +1021,7 @@ static void handle(struct req *r)
     if (post && !strcmp(r->path, "/logout")) {
         memset(r->s, 0, sizeof *r->s);
         status_write();
-        add_header("Set-Cookie: t48s=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0\r\n");
+        add_header("Set-Cookie: t48s=; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=0\r\n", secure(r));
         redirect(r, "/?e=out");
         goto done;
     }
@@ -994,12 +1072,76 @@ static void on_stop(int sig) { (void)sig; stopping = 1; }
 
 static int enabled(void) { return !strcmp(cfg_str("access", "web", "off"), "on"); }
 
+/* ---------- the ACME client, in a child process (acme.c) ---------- */
+
+#define ACME_MS (10 * 60 * 1000)   /* one try, from the directory to the certificate */
+
+/* the HTTP-01 answers a try left: none outlives it */
+static void clear_challenges(void)
+{
+    char d[320], p[460];
+    snprintf(d, sizeof d, "%s/acme", opt.web);
+    DIR *dir = opendir(d);
+    struct dirent *e;
+    while (dir && (e = readdir(dir)))
+        if (e->d_name[0] != '.') { snprintf(p, sizeof p, "%s/%s", d, e->d_name); unlink(p); }
+    if (dir) closedir(dir);
+}
+
+static void acme_done(int status)
+{
+    struct webcert w;
+    acme_pid = 0;
+    clear_challenges();
+    webcert_load(opt.https, &w);
+    /* it ended without saying how it went: killed, or it crashed */
+    if (!(WIFEXITED(status) && WEXITSTATUS(status) <= 1) && w.last_try < acme_started) {
+        w.last_try = acme_started;
+        w.fails++;
+        snprintf(w.error, sizeof w.error, "%s", WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL ? "no result in 10 minutes" : "stopped");
+        webcert_state_save(opt.https, &w);
+        logmsg("acme: failed: %s", w.error);
+    }
+}
+
+static long long acme_started_ms;
+
+static void acme_tick(long long wall, const int *close_fds, int nclose)
+{
+    char dir[WEBCERT_URL_MAX + 1], certs[300], chal[320];
+    if (acme_pid > 0) {
+        if (now_ms() - acme_started_ms > ACME_MS) kill(acme_pid, SIGKILL);   /* reaped by the main loop */
+        return;
+    }
+    snprintf(dir, sizeof dir, "%s", cfg_str("access", "acme", ""));
+    if (!bound_ip[0] || !webcert_url_ok(dir)) return;
+    long long due = webcert_due(&cert, dir, bound_ip, wall);
+    if (due < 0 || due > wall) return;
+    certs_dir(certs, sizeof certs);
+    snprintf(chal, sizeof chal, "%s/acme", opt.web);
+    acme_started = wall;
+    acme_started_ms = now_ms();
+    pid_t pid = fork();
+    if (pid < 0) { logmsg("acme: cannot start: %s", strerror(errno)); return; }
+    if (pid == 0) {
+        for (int i = 0; i < nclose; i++) if (close_fds[i] >= 0) close(close_fds[i]);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        _exit(acme_run(opt.https, dir, bound_ip, chal, certs) == 0 ? 0 : 1);
+    }
+    acme_pid = pid;
+    status_write();
+}
+
+/* ---------- running ---------- */
+
 static int usage(void)
 {
     fprintf(stderr,
         "t48-web [options]     the phone's web setup page (docs/web.md)\n"
         "  --interface NAME   listen on this interface's address only (%s)\n"
         "  --port N           (%d)\n"
+        "  --https-port N     HTTPS, once a certificate is installed (%d)\n"
         "  --listen ADDR:PORT listen here instead, for trying it on a PC\n"
         "  --config DIR       settings files (%s)\n"
         "  --state DIR        contacts and call history (%s)\n"
@@ -1013,11 +1155,40 @@ static int usage(void)
         "  --keys DIR         where t48-access keeps the keys that can log in (%s)\n"
         "  --run DIR          where this leaves its status file for the shell (%s)\n"
         "  --sip SOCKET       baresip's control socket (%s)\n"
+        "  --https DIR        the HTTPS certificate, its key and the ACME account (%s)\n"
         "It runs only while \"web=on\" is in the settings file \"access\": the owner turns\n"
         "it on at the phone's screen (Settings, Access).\n",
-        wopt.iface, wopt.port, opt.config, opt.state, opt.apps, opt.data, opt.apply, wopt.appcmd, wopt.update, wopt.restart,
-        opt.access, wopt.keep, opt.web, wopt.sip);
+        wopt.iface, wopt.port, wopt.https_port, opt.config, opt.state, opt.apps, opt.data, opt.apply, wopt.appcmd, wopt.update,
+        wopt.restart, opt.access, wopt.keep, opt.web, wopt.sip, opt.https);
     return 2;
+}
+
+static void make_url(void)
+{
+    int port = redirecting ? wopt.https_port : wopt.port, dflt = redirecting ? 443 : 80;
+    if (!bound_ip[0]) { url[0] = 0; return; }
+    if (port == dflt) snprintf(url, sizeof url, "%s://%s/", redirecting ? "https" : "http", bound_ip);
+    else snprintf(url, sizeof url, "%s://%s:%d/", redirecting ? "https" : "http", bound_ip, port);
+}
+
+static void serve(int lfd, int tls)
+{
+    struct sockaddr_in peer;
+    socklen_t pl = sizeof peer;
+    int c = accept4(lfd, (struct sockaddr *)&peer, &pl, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (c < 0) return;
+    if (private_address(&peer.sin_addr)) {
+        struct req r;
+        memset(&r, 0, sizeof r);
+        r.c.fd = c;
+        inet_ntop(AF_INET, &peer.sin_addr, r.peer, sizeof r.peer);
+        if (!tls || tls_accept(&r.c, now_ms() + REQUEST_MS) == 0) {
+            handle(&r);
+            tls_close(&r.c);
+            shutdown(c, SHUT_WR);
+        }
+    }
+    close(c);
 }
 
 int main(int argc, char **argv)
@@ -1029,8 +1200,10 @@ int main(int argc, char **argv)
                            !strcmp(argv[i], "--apply") ? &opt.apply : !strcmp(argv[i], "--app") ? &wopt.appcmd :
                            !strcmp(argv[i], "--access") ? &opt.access : !strcmp(argv[i], "--keys") ? &wopt.keep :
                            !strcmp(argv[i], "--run") ? &opt.web : !strcmp(argv[i], "--update") ? &wopt.update :
-                           !strcmp(argv[i], "--restart") ? &wopt.restart : !strcmp(argv[i], "--sip") ? &wopt.sip : NULL;
+                           !strcmp(argv[i], "--restart") ? &wopt.restart : !strcmp(argv[i], "--sip") ? &wopt.sip :
+                           !strcmp(argv[i], "--https") ? &opt.https : NULL;
         if (!strcmp(argv[i], "--port") && i + 1 < argc) { wopt.port = atoi(argv[++i]); continue; }
+        if (!strcmp(argv[i], "--https-port") && i + 1 < argc) { wopt.https_port = atoi(argv[++i]); continue; }
         if (!dst || i + 1 >= argc) return usage();
         *dst = argv[++i];
     }
@@ -1043,7 +1216,7 @@ int main(int argc, char **argv)
     signal(SIGINT, on_stop);
 
     struct in_addr bound = {0}, fixed = {0};
-    int fixed_port = wopt.port, fd = -1;
+    int fixed_port = wopt.port, fd = -1, tfd = -1;
     if (wopt.listen) {
         char host[64];
         const char *colon = strrchr(wopt.listen, ':');
@@ -1051,53 +1224,81 @@ int main(int argc, char **argv)
         if (colon) fixed_port = atoi(colon + 1);
         if (inet_pton(AF_INET, host, &fixed) != 1) return usage();
     }
+    wopt.port = fixed_port;
+    clear_challenges();
     status_write();
 
     long long next_tick = 0;
     while (!stopping && !stop_soon) {
         long long now = now_ms();
         if (now >= next_tick) {
+            int st;
+            pid_t gone;
             next_tick = now + 1000;
-            while (waitpid(-1, NULL, WNOHANG) > 0) {}
+            while ((gone = waitpid(-1, &st, WNOHANG)) > 0)
+                if (gone == acme_pid) acme_done(st);
             if (!enabled()) { logmsg("turned off at the phone: leaving"); break; }
             pair_tick();
             /* follow the interface: no address yet, or a new one from DHCP or the Network page */
             struct in_addr want = fixed;
             int have = wopt.listen ? 1 : iface_address(&want);
-            if (fd >= 0 && (!have || want.s_addr != bound.s_addr)) { close(fd); fd = -1; url[0] = 0; logmsg("the address has gone"); }
+            if (fd >= 0 && (!have || want.s_addr != bound.s_addr)) {
+                close(fd);
+                fd = -1;
+                if (tfd >= 0) close(tfd);
+                tfd = -1;
+                bound_ip[0] = 0;
+                logmsg("the address has gone");
+            }
             if (fd < 0 && have) {
                 fd = listener(&want, fixed_port, !wopt.listen);
                 if (fd >= 0) {
-                    char a[32];
                     bound = want;
-                    inet_ntop(AF_INET, &want, a, sizeof a);
-                    if (fixed_port == 80) snprintf(url, sizeof url, "http://%s/", a);
-                    else snprintf(url, sizeof url, "http://%s:%d/", a, fixed_port);
-                    logmsg("listening at %s", url);
+                    inet_ntop(AF_INET, &want, bound_ip, sizeof bound_ip);
+                    logmsg("listening at http://%s:%d/", bound_ip, fixed_port);
                 } else {
                     static int said;
                     if (!said++) logmsg("cannot listen on port %d: %s", fixed_port, strerror(errno));
                 }
             }
+            /* HTTPS while a certificate and its key are installed (tls.c), and plain HTTP sends browsers there, whatever
+             * the certificate's dates: one that blocks renewal must not get plain HTTP back. Not before the random
+             * number generator is seeded, as for making keys (acme.c). */
+            long long wall = webcert_now();
+            int ready = tls_load(opt.https);
+            int seeded = ready && tls_rng_ready();
+            webcert_load(opt.https, &cert);
+            if (tfd >= 0 && !seeded) { close(tfd); tfd = -1; logmsg("https: off"); }
+            if (tfd < 0 && seeded && fd >= 0) {
+                tfd = listener(&bound, wopt.https_port, !wopt.listen);
+                if (tfd >= 0) logmsg("listening at https://%s:%d/", bound_ip, wopt.https_port);
+                else {
+                    static int said;
+                    if (!said++) logmsg("cannot listen on port %d: %s", wopt.https_port, strerror(errno));
+                }
+            }
+            https_state = tfd >= 0 ? "on" : ready ? "seed" : tls_broken() ? "broken" : "off";
+            int was = redirecting;
+            redirecting = tfd >= 0;
+            if (was != redirecting) {
+                logmsg(redirecting ? "https: plain HTTP now sends browsers to HTTPS" : "https: plain HTTP serves pages again");
+                /* browsers paired over plain HTTP pair again over HTTPS */
+                if (redirecting)
+                    for (int i = 0; i < MAX_SESSIONS; i++)
+                        if (sessions[i].token[0] && !sessions[i].secure) memset(&sessions[i], 0, sizeof sessions[i]);
+            }
+            make_url();
+            int fds[2] = {fd, tfd};
+            acme_tick(wall, fds, 2);
             status_write();
         }
-        struct pollfd pf = {fd, POLLIN, 0};
+        struct pollfd pf[2] = {{fd, POLLIN, 0}, {tfd, POLLIN, 0}};
         int wait = (int)(next_tick - now_ms());
-        if (poll(&pf, fd >= 0 ? 1 : 0, wait > 0 ? wait : 0) <= 0 || !(pf.revents & POLLIN)) continue;
-        struct sockaddr_in peer;
-        socklen_t pl = sizeof peer;
-        int c = accept4(fd, (struct sockaddr *)&peer, &pl, SOCK_CLOEXEC | SOCK_NONBLOCK);
-        if (c < 0) continue;
-        if (private_address(&peer.sin_addr)) {
-            struct req r;
-            memset(&r, 0, sizeof r);
-            r.fd = c;
-            inet_ntop(AF_INET, &peer.sin_addr, r.peer, sizeof r.peer);
-            handle(&r);
-            shutdown(c, SHUT_WR);
-        }
-        close(c);
+        if (poll(pf, 2, wait > 0 ? wait : 0) <= 0) continue;
+        if (fd >= 0 && (pf[0].revents & POLLIN)) serve(fd, 0);
+        if (tfd >= 0 && (pf[1].revents & POLLIN)) serve(tfd, 1);
     }
+    if (acme_pid > 0) kill(acme_pid, SIGTERM);
     /* nothing for the shell to show once we are gone */
     char path[300];
     snprintf(path, sizeof path, "%s/status", opt.web);

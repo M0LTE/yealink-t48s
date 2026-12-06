@@ -8,7 +8,7 @@ form, and the backup round trip. A stand-in for t48-apply writes down what it
 was asked to do. RUNNER=qemu-arm SHELL_BUILD=../shell/build runs the phone's
 own ARM build of the server the same way. The shell's own t48-app installs from the test feed on disk.
 """
-import http.client, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
+import base64, hashlib, http.client, http.server, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.abspath(sys.argv.pop(1) if len(sys.argv) > 1 else "build")
@@ -16,6 +16,7 @@ BUILD = os.path.abspath(sys.argv.pop(1) if len(sys.argv) > 1 else "build")
 SHELL_BUILD = os.environ.get("SHELL_BUILD") or os.path.join(HERE, "..", "..", "shell", os.path.basename(BUILD))
 RUNNER = os.environ.get("RUNNER", "").split()
 WEB = os.path.join(BUILD, "t48-web")
+TLSTEST = os.path.join(BUILD, "t48-tlstest")   # the HTTPS tests' client and test CA, on t48-web's own OpenSSL (tests/tlstest.c)
 FEEDS = os.path.abspath(os.path.join(SHELL_BUILD, "feeds"))
 # the official feed is one on disk with no apps (the tests never reach the internet), and a feed
 # that does not answer is given up on after 2 seconds (shell/pkg.c); t48-web and t48-app inherit these
@@ -120,8 +121,10 @@ class FakeSip:
 class Phone:
     """A settings tree and a t48-web serving it."""
 
-    def __init__(self, enabled=True, sip=True):
+    def __init__(self, enabled=True, sip=True, env=None):
         self.dir = tempfile.mkdtemp(prefix="t48web-")
+        self.env = env
+        self.https = os.path.join(self.dir, "https")
         self.config = os.path.join(self.dir, "config")
         self.state = os.path.join(self.dir, "phone")
         self.run = os.path.join(self.dir, "run")
@@ -151,6 +154,7 @@ class Phone:
         if enabled:
             self.set("access", "web", "on")
         self.port = free_port()
+        self.https_port = free_port()
         self.log = os.path.join(self.dir, "log")
         self.proc = None
 
@@ -161,8 +165,8 @@ class Phone:
              "--apps", self.installed + ":" + os.path.join(SHELL_BUILD, "apps"), "--data", os.path.join(self.dir, "appdata"),
              "--apply", self.apply, "--app", os.path.join(SHELL_BUILD, "t48-app"), "--access", self.access,
              "--keys", self.keep, "--run", self.run, "--update", self.update, "--restart", self.restart,
-             "--sip", self.sip_path],
-            stderr=self.logfile)
+             "--sip", self.sip_path, "--https", self.https, "--https-port", str(self.https_port)],
+            stderr=self.logfile, env=dict(os.environ, **(self.env or {})))
         for _ in range(100):
             if self.proc.poll() is not None or (os.path.exists(self.log) and "listening" in read(self.log)):
                 break
@@ -204,14 +208,22 @@ class Phone:
 
 
 class Browser:
-    def __init__(self, phone):
+    def __init__(self, phone, root=None):
+        """root: a CA file to trust, and the browser speaks HTTPS to the phone's HTTPS port"""
         self.phone = phone
         self.cookies = {}
+        self.cookie_attrs = {}
         self.csrf = ""
+        self.root = root
 
     def request(self, method, path, body=None, headers=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.phone.port, timeout=200)
-        h = {"Host": "127.0.0.1:%d" % self.phone.port}
+        if self.root:
+            ctx = ssl.create_default_context(cafile=self.root)
+            c = http.client.HTTPSConnection("127.0.0.1", self.phone.https_port, timeout=200, context=ctx)
+            h = {"Host": "127.0.0.1:%d" % self.phone.https_port}
+        else:
+            c = http.client.HTTPConnection("127.0.0.1", self.phone.port, timeout=200)
+            h = {"Host": "127.0.0.1:%d" % self.phone.port}
         if self.cookies:
             h["Cookie"] = "; ".join("%s=%s" % kv for kv in self.cookies.items())
         if headers:
@@ -222,6 +234,7 @@ class Browser:
         for k, v in r.getheaders():
             if k.lower() == "set-cookie":
                 name, value = v.split(";")[0].split("=", 1)
+                self.cookie_attrs[name] = v
                 if value:
                     self.cookies[name] = value
                 else:
@@ -265,6 +278,19 @@ class Browser:
         body = b"".join(b'--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (b, k.encode(), v.encode()) for k, v in f.items())
         body += b'--%s\r\nContent-Disposition: form-data; name="%s"; filename="%s"\r\nContent-Type: audio/wav\r\n\r\n' % (b, name.encode(), filename.encode())
         body += content + b"\r\n--%s--\r\n" % b
+        return self.request("POST", path, body, {"Content-Type": "multipart/form-data; boundary=" + b.decode()})
+
+    def upload_files(self, path, files, fields=None):
+        """several files in one form: {field name: bytes}"""
+        b = b"----t48test"
+        f = dict(fields or {})
+        f["csrf"] = self.csrf
+        body = b"".join(b'--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (b, k.encode(), v.encode()) for k, v in f.items())
+        for name, content in files.items():
+            body += b'--%s\r\nContent-Disposition: form-data; name="%s"; filename="%s.pem"\r\nContent-Type: application/x-pem-file\r\n\r\n' % (
+                b, name.encode(), name.encode())
+            body += content + b"\r\n"
+        body += b"--%s--\r\n" % b
         return self.request("POST", path, body, {"Content-Type": "multipart/form-data; boundary=" + b.decode()})
 
     def pair(self):
@@ -2151,6 +2177,621 @@ class Update(unittest.TestCase):
             self.assertEqual(self.b.post(path, fields, csrf=False).status, 403, path)
             self.assertEqual(self.b.post(path, fields, headers={"Origin": "http://evil.example"}).status, 403, path)
         self.assertEqual(self.calls(), [])
+
+
+# ---------- HTTPS (issue #112, docs/web.md#https) ----------
+
+def tlstest(*args):
+    return subprocess.run([TLSTEST] + [str(a) for a in args], capture_output=True, text=True, timeout=60)
+
+
+def make_ca(kind):
+    d = tempfile.mkdtemp(prefix="t48ca-")
+    r = tlstest("mkca", d, kind)
+    assert r.returncode == 0, r.stderr
+    return d
+
+
+def issue(ca, kind, *names, start=-60, days=90):
+    out = tempfile.mkdtemp(prefix="t48leaf-")
+    r = tlstest("issue", ca, out, kind, start, days, *names)
+    assert r.returncode == 0, r.stderr
+    with open(os.path.join(out, "chain.pem"), "rb") as f:
+        chain = f.read()
+    with open(os.path.join(out, "key.pem"), "rb") as f:
+        key = f.read()
+    shutil.rmtree(out)
+    return chain, key
+
+
+def handshake(phone, root, groups=None):
+    """what a TLS client on t48-web's OpenSSL saw: {group, sigalg, peer_key, verify, version}, and the answer"""
+    r = tlstest("get", "127.0.0.1", phone.https_port, "/", os.path.join(root, "root.pem"), *([groups] if groups else []))
+    head, _, body = r.stdout.partition("\n--\n")
+    facts = dict(l.split("=", 1) for l in head.splitlines() if "=" in l)
+    return facts, body
+
+
+def wait_for(cond, what, seconds=20):
+    end = time.time() + seconds
+    while time.time() < end:
+        if cond():
+            return
+        time.sleep(0.05)
+    raise AssertionError("never happened: " + what)
+
+
+def phone_with_cert(test, chain, key, env=None):
+    """a phone whose certificate is already installed, started; stopped at the end of the test"""
+    p = Phone(env=env)
+    os.makedirs(os.path.join(p.https, "current"))
+    for name, data in (("chain.pem", chain), ("key.pem", key)):
+        with open(os.path.join(p.https, "current", name), "wb") as f:
+            f.write(data)
+    p.start()
+    test.addCleanup(p.stop)
+    return p
+
+
+class Https(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pq = make_ca("mldsa")
+        cls.classic = make_ca("classic")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.pq)
+        shutil.rmtree(cls.classic)
+
+    def setUp(self):
+        self.p = Phone().start()
+        self.b = Browser(self.p).pair()
+
+    def tearDown(self):
+        self.p.stop()
+
+    def upload(self, chain, key, b=None):
+        return (b or self.b).upload_files("/access/https-upload", {"chain": chain, "key": key})
+
+    def https_on(self):
+        wait_for(lambda: self.p.status().get("https") == "on", "HTTPS on")
+
+    def test_plain_http_until_a_certificate(self):
+        r = self.b.get("/access")
+        self.assertEqual(r.status, 200)
+        self.assertIn("No certificate: plain HTTP.", r.body)
+        self.assertIn("Sent unencrypted. Prefer ACME.", r.body)
+        self.assertIn("Plain HTTP: readable by anyone", r.body)
+        self.assertEqual(self.p.status().get("https"), "off")
+        self.assertTrue(self.p.status()["url"].startswith("http://"))
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", self.p.https_port), 1)
+
+    def test_mldsa_upload_post_quantum_https_and_redirect(self):
+        chain, key = issue(self.pq, "mldsa", "ip:127.0.0.1", "dns:phone.example.com")
+        self.upload(chain, key)
+        self.assertEqual(self.b.flash("/access"), (False, "Certificate installed: ML-DSA-65."))
+        self.https_on()
+        self.assertEqual(self.p.status()["url"], "https://127.0.0.1:%d/" % self.p.https_port)
+        self.assertEqual(oct(os.stat(os.path.join(self.p.https, "current", "key.pem")).st_mode & 0o777), "0o600")
+        # TLS 1.3, X25519MLKEM768, the ML-DSA chain checked against the root
+        facts, body = handshake(self.p, self.pq)
+        self.assertEqual((facts["version"], facts["group"], facts["sigalg"], facts["peer_key"], facts["verify"]),
+                         ("TLSv1.3", "X25519MLKEM768", "mldsa65", "ML-DSA-65", "ok"))
+        self.assertIn("HTTP/1.1 200 OK", body)
+        # the hybrid with P-384, and P-384 alone for a browser with no hybrid; nothing weaker
+        self.assertEqual(handshake(self.p, self.pq, "SecP384r1MLKEM1024")[0]["group"], "SecP384r1MLKEM1024")
+        self.assertEqual(handshake(self.p, self.pq, "x25519:secp384r1")[0]["group"], "secp384r1")
+        for weak in ("x25519", "prime256v1", "X25519:prime256v1:secp521r1"):
+            self.assertEqual(handshake(self.p, self.pq, weak)[0].get("handshake"), "failed", weak)
+        # plain HTTP now sends every page to HTTPS, at the name the browser used, query and all
+        r = self.b.get("/accounts?x=1")
+        self.assertEqual((r.status, r.getheader("Location")), (307, "https://127.0.0.1:%d/accounts?x=1" % self.p.https_port))
+        r = self.b.request("GET", "/", headers={"Host": "phone.example.com"})
+        self.assertEqual(r.getheader("Location"), "https://phone.example.com:%d/" % self.p.https_port)
+        r = self.b.request("GET", "/", headers={"Host": "evil\" onload=x"})
+        self.assertEqual(r.getheader("Location"), "https://127.0.0.1:%d/" % self.p.https_port)
+        self.assertIn("listening at https://127.0.0.1", self.p.logtext())
+        # the page says what it is
+        page = self.b.get("/access")
+        self.assertEqual(page.status, 307)
+
+    def test_tls_1_2_refused(self):
+        chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
+        self.upload(chain, key)
+        self.https_on()
+        ctx = ssl.create_default_context(cafile=os.path.join(self.classic, "root.pem"))
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        with self.assertRaises(ssl.SSLError):
+            with socket.create_connection(("127.0.0.1", self.p.https_port), 5) as raw:
+                ctx.wrap_socket(raw, server_hostname="127.0.0.1")
+
+    def test_plain_sessions_signed_out_once_https_is_up(self):
+        chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
+        self.upload(chain, key)
+        self.https_on()
+        root = os.path.join(self.classic, "root.pem")
+        # the browser paired over plain HTTP: its cookie crossed the network in the clear, so over HTTPS it pairs again
+        old = self.b.cookies["t48s"]
+        self.b.root = root
+        self.assertEqual(self.b.get("/access").status, 303)
+        stale = Browser(self.p, root)
+        stale.cookies["t48s"] = old
+        self.assertEqual(stale.get("/access").status, 303)
+        self.assertEqual(stale.post("/access/ssh", {"to": "on"}, csrf=False).status, 403)
+        self.assertEqual(self.p.status()["paired"], "0")
+
+    def test_pairing_over_https(self):
+        # a phone whose certificate is already there: the first browser pairs over HTTPS
+        chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
+        p = Phone()
+        os.makedirs(os.path.join(p.https, "current"))
+        with open(os.path.join(p.https, "current", "chain.pem"), "wb") as f:
+            f.write(chain)
+        with open(os.path.join(p.https, "current", "key.pem"), "wb") as f:
+            f.write(key)
+        p.start()
+        self.addCleanup(p.stop)
+        wait_for(lambda: p.status().get("https") == "on", "HTTPS on")
+        nb = Browser(p, os.path.join(self.classic, "root.pem"))
+        r = nb.post("/pair/start", csrf=False)
+        self.assertIn("Secure", nb.cookie_attrs["t48p"])
+        r = nb.post("/pair/finish", {"code": p.status()["pair_code"]}, csrf=False)
+        self.assertEqual(r.status, 303)
+        self.assertIn("Secure", nb.cookie_attrs["t48s"])
+        r = nb.get("/access")
+        self.assertEqual(r.status, 200)
+        # a classical certificate works, and says so
+        self.assertIn("HTTPS with a classical certificate: not quantum-safe.", r.body)
+        self.assertNotIn("Plain HTTP:", r.body)
+        self.assertNotIn("Sent unencrypted", r.body)
+        self.assertIn("ECDSA P-384, not ML-DSA", r.body)
+        # a form from another site, or from the plain page, is refused over HTTPS
+        port = p.https_port
+        self.assertEqual(nb.post("/access/ssh", {"to": "on"}, headers={"Origin": "http://127.0.0.1:%d" % port}).status, 403)
+        self.assertEqual(nb.post("/access/ssh", {"to": "on"}, headers={"Origin": "https://evil.example"}).status, 403)
+        self.assertEqual(nb.post("/access/ssh", {"to": "on"}, headers={"Origin": "https://127.0.0.1:%d" % port}).status, 303)
+
+    def test_refused_uploads(self):
+        chain, key = issue(self.pq, "mldsa", "ip:127.0.0.1")
+        _, other = issue(self.pq, "mldsa", "ip:127.0.0.1")
+        cases = [
+            (chain, other, "Not installed: the key does not match the certificate."),
+            (chain, b"", "Not installed: no key."),
+            (b"hello", key, "Not installed: no PEM certificate in the file."),
+            (chain, b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----\n",
+             "Not installed: the key has a passphrase: upload it without one."),
+            (chain, chain, "Not installed: no PEM private key in the key file."),
+        ]
+        old_chain, old_key = issue(self.pq, "mldsa", "ip:127.0.0.1", start=-100 * 86400, days=10)
+        cases.append((old_chain, old_key, "Not installed: the certificate has expired."))
+        for c, k, want in cases:
+            self.upload(c, k)
+            self.assertEqual(self.b.flash("/access"), (True, want))
+        self.assertFalse(os.path.exists(os.path.join(self.p.https, "current", "chain.pem")))
+        # not while the phone gets its own from an ACME CA
+        self.p.set("access", "acme", "https://ca.example.com/acme/directory")
+        page = self.b.get("/access").body
+        self.assertNotIn("/access/https-upload", page)
+        self.upload(chain, key)
+        self.assertEqual(self.b.flash("/access"), (True, "Not installed: clear the ACME directory first."))
+
+    def test_remove_over_https_goes_back_to_plain(self):
+        chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
+        p = phone_with_cert(self, chain, key)
+        wait_for(lambda: p.status().get("https") == "on", "HTTPS on")
+        b = Browser(p, os.path.join(self.classic, "root.pem")).pair()
+        self.assertEqual(b.post("/access/https-remove", {}).status, 303)
+        self.assertEqual(b.flash("/access"), (True, "Tick Confirm first."))
+        r = b.post("/access/https-remove", {"sure": "yes"})
+        self.assertEqual((r.status, r.getheader("Location")), (303, "http://127.0.0.1:%d/?e=plain" % p.port))
+        self.assertFalse(os.path.exists(os.path.join(p.https, "current")))
+        wait_for(lambda: p.status().get("https") == "off", "HTTPS off")
+        r = Browser(p).get("/?e=plain")
+        self.assertEqual(r.status, 200)
+        self.assertIn("HTTPS off. Pair again over plain HTTP.", r.body)
+
+    def test_a_broken_pair_is_not_served_and_said(self):
+        chain, _ = issue(self.classic, "p384", "ip:127.0.0.1")
+        _, other = issue(self.classic, "p384", "ip:127.0.0.1")
+        os.makedirs(os.path.join(self.p.https, "current"))
+        for name, data in (("chain.pem", chain), ("key.pem", other)):
+            with open(os.path.join(self.p.https, "current", name), "wb") as f:
+                f.write(data)
+        wait_for(lambda: self.p.status().get("https") == "broken", "a pair that does not match: not served")
+        r = self.b.get("/access")
+        self.assertEqual(r.status, 200)
+        self.assertIn("<span class='pill bad'>Not served</span>", r.body)
+        self.assertIn("Not served: the certificate or its key is unusable. Remove it.", r.body)
+
+    def test_replacing_swaps_one_link(self):
+        # a folder a crash left, with a key in it: gone after the next install
+        os.makedirs(os.path.join(self.p.https, "g-left"))
+        with open(os.path.join(self.p.https, "g-left", "key.pem"), "w") as f:
+            f.write("old key")
+        for _ in range(2):
+            chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
+            self.upload(chain, key)
+            self.assertEqual(self.b.flash("/access")[0], False)
+        cur = os.path.join(self.p.https, "current")
+        self.assertTrue(os.path.islink(cur))
+        gens = [n for n in os.listdir(self.p.https) if n.startswith("g")]
+        self.assertEqual(gens, [os.readlink(cur)], "the old folder is gone")
+        self.assertEqual(read(os.path.join(cur, "chain.pem")).encode()[:40], chain[:40])
+
+    def test_an_unusable_replacement_keeps_the_one_before(self):
+        chain, key = issue(self.classic, "p384", "ip:127.0.0.1")
+        self.upload(chain, key)
+        self.https_on()
+        # a pair that does not match, swapped in by hand: the server keeps serving the one it has
+        _, other = issue(self.classic, "p384", "ip:127.0.0.1")
+        bad = os.path.join(self.p.https, "gbad")
+        os.makedirs(bad)
+        for name, data in (("chain.pem", chain), ("key.pem", other)):
+            with open(os.path.join(bad, name), "wb") as f:
+                f.write(data)
+        os.symlink("gbad", os.path.join(self.p.https, "cur.tmp"))
+        os.rename(os.path.join(self.p.https, "cur.tmp"), os.path.join(self.p.https, "current"))
+        wait_for(lambda: "the one before stays" in self.p.logtext(), "the bad pair refused")
+        self.assertEqual(self.p.status().get("https"), "on")
+        facts, _ = handshake(self.p, self.classic)
+        self.assertEqual(facts["verify"], "ok")
+
+    def test_acme_challenge_path(self):
+        os.makedirs(os.path.join(self.p.run, "acme"), exist_ok=True)
+        with open(os.path.join(self.p.run, "acme", "tok-EN_123"), "w") as f:
+            f.write("tok-EN_123.thumb")
+        chain, key = issue(self.pq, "mldsa", "ip:127.0.0.1")
+        self.upload(chain, key)
+        self.https_on()
+        anon = Browser(self.p)
+        # served over plain HTTP without pairing, even while everything else goes to HTTPS
+        r = anon.get("/.well-known/acme-challenge/tok-EN_123")
+        self.assertEqual((r.status, r.body), (200, "tok-EN_123.thumb"))
+        for bad in ("nothere", "..%2Fstatus", "a.b", "", "x" * 200):
+            self.assertEqual(anon.get("/.well-known/acme-challenge/" + bad).status, 404, bad)
+
+
+class HttpsClock(unittest.TestCase):
+    """an expired certificate, or a clock that is wrong: HTTPS stays, and plain HTTP still sends browsers there"""
+
+    def test_expired(self):
+        ca = make_ca("classic")
+        chain, key = issue(ca, "p384", "ip:127.0.0.1")
+        p = Phone(env={"T48_NOW": str(int(time.time()) + 200 * 86400)})
+        try:
+            os.makedirs(os.path.join(p.https, "current"))
+            for name, data in (("chain.pem", chain), ("key.pem", key)):
+                with open(os.path.join(p.https, "current", name), "wb") as f:
+                    f.write(data)
+            p.start()
+            wait_for(lambda: p.status().get("https") == "on", "HTTPS on, the certificate out of date")
+            self.assertEqual(Browser(p).get("/").status, 307)
+            self.assertTrue(p.status()["url"].startswith("https://"))
+            b = Browser(p, os.path.join(ca, "root.pem")).pair()
+            r = b.get("/access")
+            self.assertIn("Expired 20", r.body)
+            self.assertIn("<span class='pill bad'>On</span>", r.body)
+        finally:
+            p.stop()
+            shutil.rmtree(ca)
+
+    def test_not_before_the_random_seed(self):
+        ca = make_ca("classic")
+        chain, key = issue(ca, "p384", "ip:127.0.0.1")
+        p = Phone(env={"T48_NOSEED": "1"})
+        try:
+            os.makedirs(os.path.join(p.https, "current"))
+            for name, data in (("chain.pem", chain), ("key.pem", key)):
+                with open(os.path.join(p.https, "current", name), "wb") as f:
+                    f.write(data)
+            p.start()
+            wait_for(lambda: p.status().get("https") == "seed", "waiting for the seed")
+            with self.assertRaises(OSError):
+                socket.create_connection(("127.0.0.1", p.https_port), 1)
+            b = Browser(p).pair()
+            r = b.get("/access")
+            self.assertEqual(r.status, 200)
+            self.assertIn("Not served: random seed not saved yet.", r.body)
+        finally:
+            p.stop()
+            shutil.rmtree(ca)
+
+
+class FakeAcme:
+    """A small ACME CA (RFC 8555) over HTTPS for the phone's client: it checks each request's
+    shape (ES384, its nonce, its URL, the jwk then the kid), fetches the HTTP-01 answer from the
+    phone and compares it with token.thumbprint, and issues with the test CA (tlstest sign).
+    It does not check signatures; the real CA in tests/acme does."""
+
+    def __init__(self, phone, ca, web_ca, fail_check=False, refuse_dns=False):
+        self.phone, self.ca, self.fail_check, self.refuse_dns = phone, ca, fail_check, refuse_dns
+        self.all_identifiers = []
+        self.port = free_port()
+        self.base = "https://127.0.0.1:%d" % self.port
+        self.nonces, self.log, self.orders, self.thumb, self.problems = set(), [], 0, None, []
+        self.identifiers, self.csrs = [], []
+        fake = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, code, body=b"", ctype="application/json", headers=None):
+                n = "n%d" % len(fake.nonces)
+                fake.nonces.add(n)
+                self.send_response(code)
+                self.send_header("Replay-Nonce", n)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def do_GET(self):
+                fake.log.append(("GET", self.path))
+                if self.path == "/dir":
+                    self.send(200, json.dumps({"newNonce": fake.base + "/nonce", "newAccount": fake.base + "/account",
+                                               "newOrder": fake.base + "/order"}).encode())
+                else:
+                    self.send(404)
+
+            def do_HEAD(self):
+                fake.log.append(("HEAD", self.path))
+                self.send(200 if self.path == "/nonce" else 404)
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                try:
+                    code, out, ctype, headers = fake.post(self.path, self.headers["Content-Type"], body)
+                except AssertionError as e:
+                    fake.problems.append("%s: %s" % (self.path, e))
+                    code, out, ctype, headers = 400, b'{"detail":"bad request"}', "application/problem+json", {}
+                self.send(code, out, ctype, headers)
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(os.path.join(web_ca, "chain.pem"), os.path.join(web_ca, "key.pem"))
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H)
+        self.srv.socket = ctx.wrap_socket(self.srv.socket, server_side=True)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    @staticmethod
+    def b64d(s):
+        return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+    def post(self, path, ctype, body):
+        assert ctype == "application/jose+json", "content type"
+        jws = json.loads(body)
+        prot = json.loads(self.b64d(jws["protected"]))
+        payload = self.b64d(jws["payload"]).decode()
+        assert prot["alg"] == "ES384", "alg"
+        assert prot["nonce"] in self.nonces, "nonce"
+        self.nonces.discard(prot["nonce"])
+        assert prot["url"] == self.base + path, "url"
+        assert len(self.b64d(jws["signature"])) == 96, "an ES384 signature is r and s, 48 bytes each"
+        self.log.append(("POST", path))
+        if path == "/account":
+            jwk = prot["jwk"]
+            assert "kid" not in prot and jwk["kty"] == "EC" and jwk["crv"] == "P-384", "jwk"
+            canon = json.dumps({"crv": jwk["crv"], "kty": "EC", "x": jwk["x"], "y": jwk["y"]}, separators=(",", ":"))
+            self.thumb = base64.urlsafe_b64encode(hashlib.sha256(canon.encode()).digest()).rstrip(b"=").decode()
+            assert json.loads(payload)["termsOfServiceAgreed"] is True, "terms"
+            return 201, b'{"status":"valid"}', "application/json", {"Location": self.base + "/acct/1"}
+        assert prot.get("kid") == self.base + "/acct/1" and "jwk" not in prot, "kid"
+        if path == "/order":
+            ids = json.loads(payload)["identifiers"]
+            self.all_identifiers.append(ids)
+            if self.refuse_dns and any(i["type"] == "dns" for i in ids):
+                return 400, b'{"type":"urn:ietf:params:acme:error:rejectedIdentifier","detail":"no such name"}', "application/problem+json", {}
+            self.orders += 1
+            self.identifiers = ids
+            self.valid, self.cert = False, None
+            return 201, self.order_json(), "application/json", {"Location": self.base + "/o/1"}
+        if path == "/o/1":
+            assert payload == "", "POST-as-GET"
+            return 200, self.order_json(), "application/json", {}
+        if path == "/authz/1":
+            assert payload == "", "POST-as-GET"
+            ch = {"type": "http-01", "url": self.base + "/chal/1", "token": "tok_%d" % self.orders,
+                  "status": "valid" if self.valid else "pending"}
+            if self.fail_check and self.valid is None:
+                ch["status"], ch["error"] = "invalid", {"detail": "connection refused"}
+            st = "valid" if self.valid else "invalid" if self.valid is None else "pending"
+            return 200, json.dumps({"status": st, "identifier": self.identifiers[0],
+                                    "challenges": [{"type": "dns-01", "url": self.base + "/x", "token": "t"}, ch]}).encode(), "application/json", {}
+        if path == "/chal/1":
+            assert payload == "{}", "challenge payload"
+            got = urllib_get("http://127.0.0.1:%d/.well-known/acme-challenge/tok_%d" % (self.phone.port, self.orders))
+            if self.fail_check or got != "tok_%d.%s" % (self.orders, self.thumb):
+                self.valid = None
+            else:
+                self.valid = True
+            return 200, b'{"status":"processing"}', "application/json", {"Retry-After": "0"}
+        if path == "/finalize/1":
+            csr = self.b64d(json.loads(payload)["csr"])
+            f = tempfile.NamedTemporaryFile(delete=False)
+            f.write(csr)
+            f.close()
+            self.csrs.append(csr)
+            r = tlstest("sign", self.ca, f.name, 90)
+            os.unlink(f.name)
+            assert r.returncode == 0, r.stderr
+            self.cert = r.stdout.encode()
+            return 200, self.order_json(), "application/json", {}
+        if path == "/cert/1":
+            return 200, self.cert, "application/pem-certificate-chain", {}
+        return 404, b'{"detail":"no such thing"}', "application/problem+json", {}
+
+    def order_json(self):
+        o = {"status": "valid" if self.cert else "ready" if self.valid else "pending", "identifiers": self.identifiers,
+             "authorizations": [self.base + "/authz/1"], "finalize": self.base + "/finalize/1"}
+        if self.cert:
+            o["certificate"] = self.base + "/cert/1"
+        return json.dumps(o).encode()
+
+
+def urllib_get(url):
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return r.read().decode()
+    except OSError:
+        return ""
+
+
+class Acme(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pq = make_ca("mldsa")              # what the CA issues
+        cls.web = make_ca("classic")           # the CA's own HTTPS certificate comes from here
+        out = tempfile.mkdtemp(prefix="t48acmeweb-")
+        r = tlstest("issue", cls.web, out, "p384", -60, 30, "ip:127.0.0.1")
+        assert r.returncode == 0, r.stderr
+        cls.web_leaf = out
+
+    @classmethod
+    def tearDownClass(cls):
+        for d in (cls.pq, cls.web, cls.web_leaf):
+            shutil.rmtree(d)
+
+    def phone(self, env=None, fail_check=False, trust=True, refuse_dns=False):
+        p = Phone(env=env)
+        if trust:   # the CA's root, added as for SIP (Accounts, Advanced)
+            os.makedirs(os.path.join(p.config, "certs"), exist_ok=True)
+            shutil.copy(os.path.join(self.web, "root.pem"), os.path.join(p.config, "certs", "0123456789abcdef.pem"))
+        ca = FakeAcme(p, self.pq, self.web_leaf, fail_check, refuse_dns)
+        p.set("access", "acme", ca.base + "/dir")
+        self.addCleanup(ca.close)
+        self.addCleanup(p.stop)
+        return p, ca
+
+    def state(self, p):
+        try:
+            return dict(l.split("=", 1) for l in read(os.path.join(p.https, "state")).splitlines() if "=" in l)
+        except FileNotFoundError:
+            return {}
+
+    def test_gets_a_certificate_and_serves_it(self):
+        p, ca = self.phone()
+        p.start()
+        wait_for(lambda: p.status().get("https") == "on", "a certificate from the CA, served", 30)
+        self.assertEqual(ca.problems, [])
+        # only the address: 127.0.0.1's own name (localhost) does not count
+        self.assertEqual(ca.identifiers, [{"type": "ip", "value": "127.0.0.1"}])
+        self.assertEqual([x for x in ca.log if x[0] != "GET"][:4], [("HEAD", "/nonce"), ("POST", "/account"), ("POST", "/order"), ("POST", "/authz/1")])
+        facts, _ = handshake(p, self.pq)
+        self.assertEqual((facts["group"], facts["sigalg"], facts["peer_key"], facts["verify"]), ("X25519MLKEM768", "mldsa65", "ML-DSA-65", "ok"))
+        st = self.state(p)
+        self.assertEqual((st["source"], st["directory"], st["fails"], st["error"]), ("acme", ca.base + "/dir", "0", ""))
+        # the key never left: the CA saw a CSR, and the phone's key matches what it serves
+        self.assertEqual(oct(os.stat(os.path.join(p.https, "current", "key.pem")).st_mode & 0o777), "0o600")
+        self.assertEqual(oct(os.stat(os.path.join(p.https, "acme-account.pem")).st_mode & 0o777), "0o600")
+        self.assertNotIn(read(os.path.join(p.https, "current", "key.pem")).split("\n")[1].encode(), b"".join(ca.csrs))
+        self.assertFalse(os.listdir(os.path.join(p.run, "acme")), "the HTTP-01 answer is taken away again")
+        log = p.logtext()
+        self.assertIn("acme: asking %s/dir for 127.0.0.1" % ca.base, log)
+        self.assertIn("acme: certificate installed: 127.0.0.1, ML-DSA-65, expires", log)
+        # nothing more is asked for while it is fresh
+        n = ca.orders
+        time.sleep(1.5)
+        self.assertEqual(ca.orders, n)
+
+    def test_renews_when_two_thirds_gone(self):
+        p, ca = self.phone()
+        p.start()
+        wait_for(lambda: self.state(p).get("source") == "acme", "the first certificate", 30)
+        first = read(os.path.join(p.https, "current", "chain.pem"))
+        p.proc.terminate()
+        p.proc.wait(5)
+        p.logfile.close()
+        # 61 days on: past two thirds of 90
+        p.env = {"T48_NOW": str(int(time.time()) + 61 * 86400)}
+        p.start()
+        wait_for(lambda: read(os.path.join(p.https, "current", "chain.pem")) != first, "a new certificate", 30)
+        self.assertEqual(ca.orders, 2)
+        self.assertEqual(ca.problems, [])
+
+    def test_a_failed_check_is_said_and_retried_later(self):
+        p, ca = self.phone(fail_check=True)
+        p.start()
+        wait_for(lambda: self.state(p).get("fails") == "1" and p.status().get("acme") == "idle", "a failed try", 30)
+        st = self.state(p)
+        self.assertEqual(st["error"], "the CA could not check 127.0.0.1: connection refused")
+        self.assertIn("acme: failed: the CA could not check 127.0.0.1", p.logtext())
+        b = Browser(p).pair()
+        self.assertIn("Request failed: the CA could not check 127.0.0.1: connection refused.", b.get("/access").body)
+        # five minutes before the next try: not now
+        n = ca.orders
+        time.sleep(1.5)
+        self.assertEqual(ca.orders, n)
+        self.assertEqual(p.status().get("https"), "off")
+
+    def test_an_untrusted_ca_is_refused(self):
+        p, ca = self.phone(trust=False)
+        p.start()
+        wait_for(lambda: self.state(p).get("fails") == "1", "a failed try", 30)
+        self.assertEqual(self.state(p)["error"], "CA certificate not trusted")
+        self.assertEqual(ca.orders, 0)
+
+    def test_no_keys_without_a_seeded_generator(self):
+        p, ca = self.phone(env={"T48_NOSEED": "1"})
+        p.start()
+        wait_for(lambda: self.state(p).get("fails") == "1", "a failed try", 30)
+        self.assertEqual(self.state(p)["error"], "random seed not saved yet")
+        self.assertFalse(os.path.exists(os.path.join(p.https, "acme-account.pem")))
+        self.assertEqual(ca.log, [])
+
+    def test_a_dns_name_and_without_it(self):
+        # the name the address resolves back to is asked for too (T48_DNS_NAME stands in for DNS), and the CSR
+        # carries the names in subjectAltName only, with no common name
+        p, ca = self.phone(env={"T48_DNS_NAME": "phone.example.com"})
+        p.start()
+        wait_for(lambda: self.state(p).get("source") == "acme", "a certificate", 30)
+        self.assertEqual(ca.identifiers, [{"type": "ip", "value": "127.0.0.1"}, {"type": "dns", "value": "phone.example.com"}])
+        self.assertEqual(ca.problems, [])
+        csr = ca.csrs[-1]
+        self.assertNotIn(bytes([0x06, 0x03, 0x55, 0x04, 0x03]), csr, "no common name")
+        self.assertIn(b"phone.example.com", csr)
+
+    def test_a_refused_name_falls_back_to_the_address(self):
+        long_name = "a" * 70 + ".example.com"
+        p, ca = self.phone(env={"T48_DNS_NAME": long_name}, refuse_dns=True)
+        p.start()
+        wait_for(lambda: self.state(p).get("source") == "acme", "a certificate for the address alone", 30)
+        self.assertEqual(len(ca.all_identifiers), 2)
+        self.assertEqual(ca.identifiers, [{"type": "ip", "value": "127.0.0.1"}])
+        self.assertIn("again for 127.0.0.1 alone", p.logtext())
+
+    def test_challenges_cleared(self):
+        p, ca = self.phone(fail_check=True)
+        os.makedirs(os.path.join(p.run, "acme"))
+        with open(os.path.join(p.run, "acme", "leftover"), "w") as f:
+            f.write("x")
+        p.start()
+        wait_for(lambda: self.state(p).get("fails") == "1" and p.status().get("acme") == "idle", "a failed try", 30)
+        self.assertEqual(os.listdir(os.path.join(p.run, "acme")), [])
+
+    def test_acme_directory_from_the_page(self):
+        p = Phone().start()
+        self.addCleanup(p.stop)
+        b = Browser(p).pair()
+        b.post("/access/acme", {"acme": "http://ca.example.com/acme/directory"})
+        self.assertEqual(b.flash("/access"), (True, "Not saved: the ACME directory must be an https:// URL."))
+        self.assertIsNone(p.get("access", "acme"))
+        b.post("/access/acme", {"acme": " https://ca.example.com/acme/directory "})
+        self.assertEqual(b.flash("/access"), (False, "ACME directory saved. Requesting a certificate."))
+        self.assertEqual(p.get("access", "acme"), "https://ca.example.com/acme/directory")
+        b.post("/access/acme", {"acme": ""})
+        self.assertEqual(b.flash("/access"), (False, "ACME off. The certificate stays until removed or expired."))
+        self.assertIsNone(p.get("access", "acme"))
+        self.assertEqual(b.post("/access/acme", {"acme": "https://x.example"}, csrf=False).status, 403)
 
 
 if __name__ == "__main__":
