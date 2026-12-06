@@ -11,7 +11,8 @@
 # (HelloRetryRequest).
 #
 #   1. post-quantum server: registration and calls both ways are
-#      quantum-safe, also with the ARM binary under qemu-arm; a far-end
+#      quantum-safe, also with the ARM binary under qemu-arm; a BYE to the
+#      server's Record-Route by address goes over the same connection; a far-end
 #      transfer to an address over UDP still goes through the server (whose
 #      Record-Route carries it), and is quantum-safe; an answer or early
 #      media of RTP/SAVP with no key ends the call and no RTP reaches the far
@@ -24,7 +25,9 @@
 #      any SIP is sent, a late client told why, a call out refused; two
 #      accounts under two names at one address get a connection and a
 #      check each; a certificate for one name only: the other account's own
-#      handshake fails its name check
+#      handshake fails its name check; an account whose server is given by
+#      address, quantum-safe only, does not ride on that connection, also
+#      after a retry
 #   3. TLS 1.2 only; secp384r1 only (a retry, classic); SecP256r1MLKEM768
 #      only (a retry, post-quantum, with OpenSSL 4.1)
 #   4. quantum-safe only with UDP, TCP or DTLS-SRTP: the account is not used
@@ -211,6 +214,10 @@ instance bob "$HOST_BARESIP" 5093 440 tls off on
 instance alice "$HOST_BARESIP" 5091 1000 tls compulsory off
 settle alice; settle bob
 if pq_call call $W bob alice pq; then pass "a call from a quantum-safe only account: quantum-safe"; else fail "a call from a quantum-safe only account: quantum-safe"; fi
+# bob's BYE follows the server's Record-Route, which names it by address
+# (127.0.0.1): inside the dialog it goes over the connection checked for sip.test
+check "a request inside the call to the server's Record-Route by address: over the same connection" \
+    'grep -q "dialog request BYE bob -> alice from 127.0.0.1 (tls)" $W/kamailio.log && [ "$(seen bob "TLS to")" = 1 ]'
 stop
 if command -v qemu-arm >/dev/null && [ -x "$ARM_BARESIP" ]; then
     echo "-- the ARM binary under qemu-arm, quantum-safe only, calls alice"
@@ -340,6 +347,30 @@ echo "  dave: $rd"; echo "  erin: $re"
 grep -h "t48pq: TLS\|TLS.*certificate\|alias.test" $W/dave/log | sort -u | head -4 | sed 's/^/  log: /'
 check "a certificate for one name: that account quantum-safe, the other gets its own handshake, which fails its name check" \
     '[ "$rd" = "1 X25519MLKEM768 True -" ] && [ "${re%% *}" = 0 ] && [ "$(seen dave "TLS to alias.test")" = 0 ] && ! grep -q "REGISTER erin" $W/kamailio.log'
+stop
+echo "-- the same server: dave@sip.test, and erin@127.0.0.1 (quantum-safe only, its server given by address)"
+prepare dave "$HOST_BARESIP" 5097 440
+account $W/dave/sip dave sip.test tls compulsory on
+account $W/dave/sip2 erin 127.0.0.1 tls compulsory on
+start dave
+settle dave 2
+: > $W/uareg.log
+# a retry now, with dave's connection to the same address open, rather than
+# waiting out the back-off
+PYTHONPATH="$SIP/test" python3 -c '
+import sys
+from ctrl import Ctrl
+c = Ctrl("dave", sys.argv[1])
+c.events = []
+print(c.cmd("uareg", "60", account="sip:erin@127.0.0.1"))
+' $W/dave/run/ctrl.sock >> $W/uareg.log 2>&1 || true
+i=0; until [ "$(grep -c "erin@127.0.0.1.*Register:\|erin@127.0.0.1.*200 OK" $W/dave/log)" -ge 2 ] || [ $i -ge 40 ]; do i=$((i + 1)); sleep 0.25; done
+rd=$(regline dave sip:dave@sip.test); re=$(regline dave sip:erin@127.0.0.1)
+echo "  dave: $rd"; echo "  erin: $re"
+sed 's/^/  ctrl: /' $W/uareg.log
+grep -h "erin@127.0.0.1" $W/dave/log | grep -i "regist\|t48pq" | sort -u | head -4 | sed 's/^/  log: /'
+check "a server given by address does not ride on another name's connection, also after a retry" \
+    '[ "$rd" = "1 X25519MLKEM768 True -" ] && [ "${re%% *}" = 0 ] && [ "$(echo "$re" | cut -d" " -f3)" = False ] && [ "$(grep -c "erin@127.0.0.1.*Register:" $W/dave/log)" -ge 2 ] && ! grep -q "REGISTER erin" $W/kamailio.log'
 stop
 kam_stop
 
