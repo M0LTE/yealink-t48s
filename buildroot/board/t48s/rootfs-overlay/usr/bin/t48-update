@@ -141,15 +141,15 @@ SMALL=65536
 sum_of() { sed -n "s/^\([0-9a-f]\{64\}\)  *\*\{0,1\}$1\$/\1/p" "${2:-$W/SHA256SUMS}" | head -n 1; }
 # signing: 0 when a release key is in this image, so every channel's SHA256SUMS
 # must be signed; 1 when there is none; 2 when the key file does not read.
-# t48-verify -k is the one rule, which CI asks too. Without t48-verify, any
+# t48-verify -k is the one rule, which CI asks too. Without a working t48-verify, any
 # sign of a key counts as one that does not read: never open for want of it.
+# If t48-verify will not run, the placeholder still means no key.
 signing() {
     "$VERIFY" -k "$KEYS" 2>/dev/null
     case $? in
     0) return 0 ;;
     1) return 1 ;;
-    127) grep -qF -- '-----BEGIN PUBLIC KEY-----' "$KEYS" 2>/dev/null && return 2; return 1 ;;
-    *) return 2 ;;
+    *) grep -qF -- '-----BEGIN PUBLIC KEY-----' "$KEYS" 2>/dev/null && return 2; return 1 ;;
     esac
 }
 # built: the time= line of a VERSION or /etc/t48-release file, digits only

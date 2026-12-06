@@ -102,5 +102,6 @@ On `testing`, revert on `main` and let CI publish.
 
 - Release files never contain SSH keys or passwords. CI builds without them; never upload a build from your own machine.
 - Do not edit or delete the rolling tags by hand; CI force-moves them.
+- Do not re-run an old `main` run: it rebuilds old code with a new build time, signs it and publishes it to `testing`. Revert on `main` instead.
 - No `pull_request` triggers in CI without the owner's agreement: the runners must not run outside code.
 - Apps are separate: every push to `main` or `testing` of [yealink-t48s-apps](https://github.com/M0LTE/yealink-t48s-apps) rebuilds its feeds on GitHub Pages straight away. Its stable feed builds against `sdk-latest` unless a release tag is set in its workflow; its Testing feed builds against the SDK on `system-latest`, so an app can use what a change to `main` added to the app protocol as soon as testing phones have it.

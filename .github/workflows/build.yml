@@ -341,6 +341,7 @@ jobs:
             out/
             latest/
           retention-days: 30
+          overwrite: true
 
   # Publishing: the rolling pre-releases and the release, from what the sign job
   # passed on. Nothing when it said no, or did not run.

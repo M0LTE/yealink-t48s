@@ -339,10 +339,16 @@ $UPD check >/dev/null && [ "$(info latest)" = v7 ] && pass "the placeholder key 
 # and an image with no key does not look at the signature file at all
 sign other
 $UPD check >/dev/null && [ "$(info latest)" = v7 ] && pass "an image with no key ignores SHA256SUMS.sig, even a bad one" || fail "no key, signature present"
+# a t48-verify that will not run (crash, not executable) must not stop updates on the placeholder
+printf '#!/bin/sh\nexit 139\n' > "$T/bin/broken-verify"; chmod +x "$T/bin/broken-verify"
+T48_VERIFY="$T/bin/broken-verify" $UPD check >/dev/null && [ "$(info latest)" = v7 ] && pass "a broken t48-verify with the placeholder: updates go on" || fail "broken verify, placeholder: $(info message)"
 
 export T48_RELEASE_KEYS="$T/keys.pem"
 pubs v7 2000 "$T/sys7.img" "$T/k7.uimg"
 refused "no signature file" "Release not signed. Try again later"
+export T48_VERIFY="$T/bin/broken-verify"
+refused "a broken t48-verify with a key" "Release key unreadable. Install from a USB stick"
+unset T48_VERIFY
 [ "$($UPD daily now)" = "daily check: firmware refused (not signed), apps up to date" ] && pass "the daily check says so in its line" || fail "daily unsigned: $($UPD daily now)"
 sign other
 refused "signed with a key the image does not hold" "Bad release signature. Try again later"
