@@ -106,14 +106,22 @@ int webcert_state_save(const char *dir, const struct webcert *w)
 
 int webcert_remove(const char *dir)
 {
-    char path[400];
+    char path[400], link[400], target[300];
     int gone = 0;
     struct webcert w;
     webcert_load(dir, &w);
-    path_of(dir, WEBCERT_CHAIN, path, sizeof path);
+    /* the link first: from then on nothing is installed; then the folder it named */
+    path_of(dir, WEBCERT_CURRENT, link, sizeof link);
+    ssize_t k = readlink(link, target, sizeof target - 1);
+    if (k > 0 && !strchr((target[k] = 0, target), '/')) {
+        gone |= unlink(link) == 0;
+        snprintf(link, sizeof link, "%s/%s", dir, target);
+    }
+    snprintf(path, sizeof path, "%s/chain.pem", link);
     gone |= unlink(path) == 0;
-    path_of(dir, WEBCERT_KEY, path, sizeof path);
+    snprintf(path, sizeof path, "%s/key.pem", link);
     gone |= unlink(path) == 0;
+    rmdir(link);
     /* what it was is forgotten; how ACME has been going is not */
     w.source[0] = w.directory[0] = 0;
     if (gone) webcert_state_save(dir, &w);

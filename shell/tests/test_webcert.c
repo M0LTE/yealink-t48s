@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int fails;
@@ -40,7 +41,9 @@ int main(void)
     CHECK(webcert_due(&w, URL, "192.0.2.10", 1000) == 1000, "no certificate: due at once");
     CHECK(webcert_remove(dir) < 0, "nothing to remove");
 
-    /* an ML-DSA certificate the phone's ACME client got */
+    /* an ML-DSA certificate the phone's ACME client got (here "current" is a folder, not a link: either will do) */
+    snprintf(path, sizeof path, "%s/%s", dir, WEBCERT_CURRENT);
+    mkdir(path, 0700);
     copy("tests/certs/pq-chain.pem", dir, WEBCERT_CHAIN);
     copy("tests/certs/pq-chain.pem", dir, WEBCERT_KEY);   /* any file: only that it is there */
     webcert_load(dir, &w);
@@ -142,6 +145,22 @@ int main(void)
     CHECK(!w.have && !w.source[0] && w.fails == 2 && !strcmp(w.error, "no answer from ca.example.com"), "gone; the failures kept");
     snprintf(path, sizeof path, "%s/%s", dir, WEBCERT_KEY);
     CHECK(access(path, F_OK) != 0, "the key is gone");
+    snprintf(path, sizeof path, "%s/%s", dir, WEBCERT_CURRENT);
+    CHECK(access(path, F_OK) != 0, "and its folder");
+
+    /* as t48-web leaves it: "current" a link to a folder; remove takes both */
+    {
+        char gen[460], link[460];
+        snprintf(gen, sizeof gen, "%s/g1", dir);
+        mkdir(gen, 0700);
+        snprintf(link, sizeof link, "%s/%s", dir, WEBCERT_CURRENT);
+        CHECK(symlink("g1", link) == 0, "a link");
+        copy("tests/certs/pq-chain.pem", gen, "chain.pem");
+        copy("tests/certs/pq-chain.pem", gen, "key.pem");
+        webcert_load(dir, &w);
+        CHECK(w.have, "read through the link");
+        CHECK(webcert_remove(dir) == 0 && access(link, F_OK) != 0 && access(gen, F_OK) != 0, "link and folder removed");
+    }
 
     snprintf(path, sizeof path, "%s/%s", dir, WEBCERT_STATE);
     unlink(path);

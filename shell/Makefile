@@ -93,7 +93,7 @@ $(O)/feeds: $(O)/apps $(O)/extra tests/mkfeeds.sh ../sdk/t48-pack
 	sh tests/mkfeeds.sh $(O)
 
 # apps installed by a test go in simdata/installed, settings in simdata/config
-SIM = ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state --access simdata/access --https simdata/https --notice simdata/notice --apply ../tests/access/apply.sh --update ../tests/update/update.sh
+SIM = ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state --access simdata/access --https simdata/https --web simdata/web --notice simdata/notice --apply ../tests/access/apply.sh --update ../tests/update/update.sh
 
 # the official feed in the tests is one on disk with no apps, as the tests never reach the internet,
 # and a feed that does not answer is given up on after 2 seconds rather than 15 (shell/pkg.c)

@@ -326,7 +326,8 @@ void page_overview(struct req *r)
     H("<a class='card tile' href='/access'><h2>Access</h2><p><span class='pill %r'>SSH %r</span> %d key%r</p><p>%d browser%r paired</p>"
       "<p><span class='pill %r'>HTTPS %r</span></p></a>",
       ssh ? "good" : "", ssh ? "on" : "off", keys_count(), keys_count() == 1 ? "" : "s", sessions_count(), sessions_count() == 1 ? "" : "s",
-      !wc->have ? "" : wc->mldsa ? "good" : "warn", !wc->have ? "off" : "on");
+      !wc->have ? "" : strcmp(web_https_state(), "on") ? "bad" : wc->mldsa ? "good" : "warn",
+      !wc->have ? "off" : strcmp(web_https_state(), "on") ? "not served" : "on");
 
     H("<a class='card tile' href='/backup'><h2>Backup</h2><p>Download or restore</p></a>");
     /* what the daily check found, worded as on the phone's home screen */
@@ -2071,9 +2072,13 @@ static void https_card(struct req *r)
     snprintf(acme, sizeof acme, "%s", val("access", "acme", ""));
     webcert_expiry_text(w, now, exp, sizeof exp);
     int expired = w->have && !webcert_in_date(w, now), soon = webcert_soon(w, now);
+    const char *st = web_https_state();
+    int on = !strcmp(st, "on");
     H("<div class='card' id='https'><div class='apphead'><h2>HTTPS</h2><span class='pill %r'>%r</span></div>",
-      !w->have ? "" : expired ? "bad" : w->mldsa ? "good" : "warn", !w->have ? "Off" : expired ? "Expired" : "On");
+      !w->have ? "" : !on || expired ? "bad" : w->mldsa ? "good" : "warn", !w->have ? "Off" : on ? "On" : "Not served");
     if (!w->have) H("<p class='dim'>No certificate: plain HTTP.</p>");
+    else if (!strcmp(st, "broken")) H("<p class='flash bad'>Not served: the certificate or its key is unusable. Remove it.</p>");
+    else if (!strcmp(st, "seed")) H("<p class='flash bad'>Not served: random seed not saved yet.</p>");
     else {
         H("<dl class='facts'><dt>Names</dt><dd>%s</dd>", w->leaf.names[0] ? w->leaf.names : w->leaf.subject);
         H("<dt>Key</dt><dd>%r%s%r</dd>", w->mldsa ? "" : "<span class='pill warn'>", w->key_text, w->mldsa ? "" : "</span>");
@@ -2094,7 +2099,8 @@ static void https_card(struct req *r)
           "<small>PEM, the certificate first</small></label>"
           "<label class='field'><span>Private key</span><input type='file' name='key' accept='.pem,.key,application/x-pem-file' required>"
           "<small>PEM, no passphrase</small></label>"
-          "<div class='actions'><button class='primary' type='submit'>Upload</button></div></form>");
+          "<div class='actions'><button class='primary' type='submit'>Upload</button>%r</div></form>",
+          r->c.ssl ? "" : "<small class='dim'>Sent unencrypted. Prefer ACME.</small>");
     }
     if (w->have) {
         form_begin(r, "/access/https-remove", "class='danger'");

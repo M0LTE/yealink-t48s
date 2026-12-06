@@ -399,6 +399,7 @@ int watch_touch(int state, int x, int y);
 const char *watch_web_url(void);             /* "" until the web page is running */
 int watch_web_paired(void);                  /* browsers paired with it */
 int watch_web_acme(void);                    /* it is asking its ACME CA for a certificate now */
+const char *watch_web_https(void);           /* "on" while it serves HTTPS; off, broken, seed; "" while it is not running */
 const char *watch_state(const char *key);
 
 /* ---------- lamps (leds.c) ---------- */

@@ -51,6 +51,8 @@
 /* what the phone offers the CA: as baresip's connections (sip/patches/re-0005-tls-groups.patch) */
 #define CLIENT_GROUPS "X25519MLKEM768:?SecP384r1MLKEM1024:?SecP256r1MLKEM768:secp384r1:?secp521r1:x25519:prime256v1"
 
+#define B64URL "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
 static char err[160];          /* why it failed, for the screens */
 static SSL_CTX *client;
 static char nonce[256];
@@ -237,7 +239,7 @@ static int https(const char *method, const char *url, const char *ctype, const c
         long long left = deadline - now_ms();
         if ((e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) || left <= 0 || poll(&pf, 1, (int)left) <= 0) {
             long v = SSL_get_verify_result(ssl);
-            if (v != X509_V_OK) fail("%s's certificate not trusted (%s): add its root under Accounts, Advanced", host, X509_verify_cert_error_string(v));
+            if (v != X509_V_OK) fail("CA certificate not trusted");
             else fail("TLS to %s failed: %s", host, tls_error());
             SSL_free(ssl);
             goto out;
@@ -279,7 +281,7 @@ static int https(const char *method, const char *url, const char *ctype, const c
         header_value(line, "Location", r->location, sizeof r->location);
         header_value(line, "Content-Type", r->ctype, sizeof r->ctype);
         header_value(line, "Replay-Nonce", nb, sizeof nb);
-        if (nb[0]) snprintf(nonce, sizeof nonce, "%s", nb);
+        if (nb[0] && strspn(nb, B64URL) == strlen(nb)) snprintf(nonce, sizeof nonce, "%s", nb);   /* it goes into the JWS header */
         header_value(line, "Retry-After", v, sizeof v);
         if (v[0] >= '0' && v[0] <= '9') r->retry = atoi(v);
         v[0] = 0;
@@ -379,10 +381,24 @@ static int account_load(const char *dir)
     return jwk_make();
 }
 
-/* the signed request body: {"protected", "payload", "signature"}; payload NULL is POST-as-GET */
-static char *jws(const char *url, const char *payload)
+/* a string for inside JSON quotes; what does not fit is cut */
+static void json_escape(const char *in, char *out, size_t n)
 {
-    char prot[1200];
+    size_t k = 0;
+    for (; *in && k + 7 < n; in++) {
+        unsigned char c = (unsigned char)*in;
+        if (c == '"' || c == '\\') { out[k++] = '\\'; out[k++] = (char)c; }
+        else if (c < 32) k += (size_t)snprintf(out + k, n - k, "\\u%04x", c);
+        else out[k++] = (char)c;
+    }
+    out[k] = 0;
+}
+
+/* the signed request body: {"protected", "payload", "signature"}; payload NULL is POST-as-GET */
+static char *jws(const char *url_raw, const char *payload)
+{
+    char prot[2400], url[1100];
+    json_escape(url_raw, url, sizeof url);
     unsigned char *der = NULL, raw[96];
     size_t dlen = 0;
     EVP_MD_CTX *md = EVP_MD_CTX_new();
@@ -444,7 +460,8 @@ static void wait_s(int s)
 
 /* ---------- the certificate's key and request ---------- */
 
-/* the CSR, as base64url DER: subject the first name, subjectAltName every one. The names were
+/* the CSR, as base64url DER: the names in subjectAltName alone, the subject empty (RFC 8555 allows it,
+ * and a common name is capped at 64 characters where a DNS name is not). The names were
  * checked before they got here: an address from the interface, a DNS name of letters, digits, - and . */
 static char *csr_make(EVP_PKEY *key, const char *ip, const char *dns)
 {
@@ -459,8 +476,7 @@ static char *csr_make(EVP_PKEY *key, const char *ip, const char *dns)
     if (!req || !nm || !exts || !(san = X509V3_EXT_conf_nid(NULL, NULL, NID_subject_alt_name, names)) || !sk_X509_EXTENSION_push(exts, san))
         goto out;
     san = NULL;
-    if (!X509_NAME_add_entry_by_txt(nm, "CN", MBSTRING_ASC, (const unsigned char *)(dns[0] ? dns : ip), -1, -1, 0) ||
-        !X509_REQ_set_subject_name(req, nm) || !X509_REQ_set_pubkey(req, key) || !X509_REQ_add_extensions(req, exts) ||
+    if (!X509_REQ_set_subject_name(req, nm) || !X509_REQ_set_pubkey(req, key) || !X509_REQ_add_extensions(req, exts) ||
         X509_REQ_sign(req, key, NULL) <= 0 || (len = i2d_X509_REQ(req, &der)) <= 0)
         goto out;
     out = b64url(der, (size_t)len);
@@ -484,6 +500,7 @@ void acme_dns_name(const char *ip, char *out, size_t n)
     char name[256];
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res, *a;
     out[0] = 0;
+    if (getenv("T48_DNS_NAME")) { snprintf(out, n, "%s", getenv("T48_DNS_NAME")); return; }   /* the tests: a name without DNS */
     if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1 || getnameinfo((struct sockaddr *)&sa, sizeof sa, name, sizeof name, NULL, 0, NI_NAMEREQD))
         return;
     size_t k = strlen(name);
@@ -570,41 +587,15 @@ out:
     return ret;
 }
 
-int acme_run(const char *dir, const char *directory, const char *ip, const char *chal_dir, const char *certs)
+/* one order, from asking to installing: 0, or -1 with err set */
+static int order(const char *dir, const char *directory, const char *new_order, const char *ip, const char *dns, const char *chal_dir,
+                 long long started)
 {
     struct resp r = {0};
-    char new_nonce[512] = "", new_account[512] = "", new_order[512] = "", order_url[512] = "", finalize[512] = "", cert_url[512] = "";
-    char dns[256], status[32], payload[700], date[16];
+    char order_url[512] = "", finalize[512] = "", cert_url[512] = "", status[32], payload[700], date[16];
     EVP_PKEY *key = NULL;
     STACK_OF(X509) *chain = NULL;
-    long long started = webcert_now();
     int ok = -1;
-
-    err[0] = kid[0] = nonce[0] = 0;
-    acme_dns_name(ip, dns, sizeof dns);
-    logmsg("acme: asking %s for %s%s%s", directory, ip, dns[0] ? ", " : "", dns);
-    if (!tls_rng_ready()) { fail("random seed not saved yet"); goto out; }
-    if (client_init(certs) < 0 || account_load(dir) < 0) goto out;
-
-    if (https("GET", directory, NULL, NULL, NULL, &r) < 0) goto out;
-    if (r.status != 200 || !json_url(&r, "newNonce", new_nonce, sizeof new_nonce) || !json_url(&r, "newAccount", new_account, sizeof new_account) ||
-        !json_url(&r, "newOrder", new_order, sizeof new_order)) {
-        fail("not an ACME directory: %.80s", directory);
-        goto out;
-    }
-    free(r.body);
-    r.body = NULL;
-    if (https("HEAD", new_nonce, NULL, NULL, NULL, &r) < 0) goto out;
-    free(r.body);
-    r.body = NULL;
-    if (!nonce[0]) { fail("the CA sent no nonce"); goto out; }
-
-    /* the account: made the first time, found again by its key after that */
-    if (post("Account", new_account, "{\"termsOfServiceAgreed\":true}", NULL, &r) < 0) goto out;
-    free(r.body);
-    r.body = NULL;
-    if (strncmp(r.location, "https://", 8) || strpbrk(r.location, "\"\\")) { fail("the CA gave no account URL"); goto out; }
-    snprintf(kid, sizeof kid, "%s", r.location);
 
     if (dns[0]) snprintf(payload, sizeof payload, "{\"identifiers\":[{\"type\":\"ip\",\"value\":\"%s\"},{\"type\":\"dns\",\"value\":\"%s\"}]}", ip, dns);
     else snprintf(payload, sizeof payload, "{\"identifiers\":[{\"type\":\"ip\",\"value\":\"%s\"}]}", ip);
@@ -671,6 +662,51 @@ out:
     free(r.body);
     sk_X509_pop_free(chain, X509_free);
     EVP_PKEY_free(key);
+    return ok;
+}
+
+int acme_run(const char *dir, const char *directory, const char *ip, const char *chal_dir, const char *certs)
+{
+    struct resp r = {0};
+    char new_nonce[512] = "", new_account[512] = "", new_order[512] = "", dns[256];
+    long long started = webcert_now();
+    int ok = -1;
+
+    err[0] = kid[0] = nonce[0] = 0;
+    acme_dns_name(ip, dns, sizeof dns);
+    logmsg("acme: asking %s for %s%s%s", directory, ip, dns[0] ? ", " : "", dns);
+    if (!tls_rng_ready()) { fail("random seed not saved yet"); goto out; }
+    if (client_init(certs) < 0 || account_load(dir) < 0) goto out;
+
+    if (https("GET", directory, NULL, NULL, NULL, &r) < 0) goto out;
+    if (r.status != 200 || !json_url(&r, "newNonce", new_nonce, sizeof new_nonce) || !json_url(&r, "newAccount", new_account, sizeof new_account) ||
+        !json_url(&r, "newOrder", new_order, sizeof new_order)) {
+        fail("not an ACME directory");
+        goto out;
+    }
+    free(r.body);
+    r.body = NULL;
+    if (https("HEAD", new_nonce, NULL, NULL, NULL, &r) < 0) goto out;
+    free(r.body);
+    r.body = NULL;
+    if (!nonce[0]) { fail("the CA sent no nonce"); goto out; }
+
+    /* the account: made the first time, found again by its key after that */
+    if (post("Account", new_account, "{\"termsOfServiceAgreed\":true}", NULL, &r) < 0) goto out;
+    free(r.body);
+    r.body = NULL;
+    if (strncmp(r.location, "https://", 8) || strpbrk(r.location, "\"\\")) { fail("the CA gave no account URL"); goto out; }
+    snprintf(kid, sizeof kid, "%s", r.location);
+
+    ok = order(dir, directory, new_order, ip, dns, chal_dir, started);
+    /* the name comes from reverse DNS, which others on the network may be able to steer: the address alone is enough */
+    if (ok < 0 && dns[0]) {
+        logmsg("acme: with %s: %s; again for %s alone", dns, err, ip);
+        err[0] = 0;
+        ok = order(dir, directory, new_order, ip, "", chal_dir, started);
+    }
+out:
+    free(r.body);
     EVP_PKEY_free(account);
     account = NULL;
     if (client) { SSL_CTX_free(client); client = NULL; }

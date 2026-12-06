@@ -8,9 +8,12 @@
 #include <stddef.h>
 #include "certs.h"
 
-/* in the folder (opt.https, /data/https: root only, kept over updates, never in a backup) */
-#define WEBCERT_KEY "key.pem"            /* the private key, PKCS#8 PEM, mode 600 */
-#define WEBCERT_CHAIN "chain.pem"        /* the certificate, then its intermediates */
+/* in the folder (opt.https, /data/https: root only, kept over updates, never in a backup). The
+ * key and chain are written into a new folder and "current" is a link swapped to it with one
+ * rename, so a reader sees the old pair or the new one, never one of each. */
+#define WEBCERT_CURRENT "current"
+#define WEBCERT_KEY "current/key.pem"    /* the private key, PKCS#8 PEM, mode 600 */
+#define WEBCERT_CHAIN "current/chain.pem"   /* the certificate, then its intermediates */
 #define WEBCERT_STATE "state"            /* where it came from, and how the last ACME try went */
 #define WEBCERT_ACCOUNT "acme-account.pem"   /* the ACME account's P-384 key, mode 600 */
 

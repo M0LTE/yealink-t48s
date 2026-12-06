@@ -59,6 +59,7 @@ static struct {
     int paired;
     long until;
     int acme;                   /* the ACME client is asking for a certificate (docs/web.md#https) */
+    char https[12];             /* on, off, broken, seed: whether it serves HTTPS */
 } web;
 static char dismissed[12];      /* a code the owner has refused: not shown again */
 
@@ -79,6 +80,7 @@ static void web_read(void)
         else if (!strncmp(line, "pair_until=", 11)) web.until = atol(line + 11);
         else if (!strncmp(line, "pair_from=", 10)) snprintf(web.from, sizeof web.from, "%s", line + 10);
         else if (!strcmp(line, "acme=requesting")) web.acme = 1;
+        else if (!strncmp(line, "https=", 6)) snprintf(web.https, sizeof web.https, "%s", line + 6);
     }
     fclose(f);
 }
@@ -86,6 +88,7 @@ static void web_read(void)
 const char *watch_web_url(void) { return web.url; }
 int watch_web_paired(void) { return web.paired; }
 int watch_web_acme(void) { return web.acme; }
+const char *watch_web_https(void) { return web.https; }
 
 /* is there a code to show right now */
 static int pairing(void)
@@ -195,7 +198,7 @@ void watch_tick(long long now)
     }
     /* the web page's certificate: from the CA, uploaded, or removed */
     if (opt.https) {
-        snprintf(path, sizeof path, "%s/chain.pem", opt.https);
+        snprintf(path, sizeof path, "%s/current/chain.pem", opt.https);
         any |= sig_changed(&s_https[0], path);
         snprintf(path, sizeof path, "%s/state", opt.https);
         any |= sig_changed(&s_https[1], path);

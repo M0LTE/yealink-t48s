@@ -1396,9 +1396,8 @@ static void build_access(void)
     }
     /* its certificate (issue #112, docs/web.md#https) */
     struct webcert w;
-    long long now = webcert_now();
     webcert_load(opt.https, &w);
-    add_menu("HTTPS", P_HTTPS, !w.have ? "Off" : !webcert_in_date(&w, now) ? "Expired" : "On");
+    add_menu("HTTPS", P_HTTPS, !w.have ? "Off" : !strcmp(watch_web_https(), "on") ? "On" : "Not served");
 }
 
 /* The web setup page's certificate, as on its own Access page: what it is, how ACME is going,
@@ -1413,6 +1412,11 @@ static void build_https(void)
     webcert_load(opt.https, &w);
     if (!w.have) add_info("Certificate", "None");
     else {
+        /* what the web page does with it, not only that it is there */
+        const char *st = watch_web_https();
+        struct row *s = add_info("Served", !strcmp(st, "on") ? "Yes" : !st[0] ? "No: web setup off" : !strcmp(st, "seed") ? "No: no random seed yet" :
+                                 !strcmp(st, "broken") ? "No: certificate or key unusable" : "No");
+        if (strcmp(st, "on")) s->flags |= F_DANGER;
         add_info("Names", w.leaf.names[0] ? w.leaf.names : w.leaf.subject);
         struct row *r = add_info("Key", w.key_text);
         if (!w.mldsa) r->flags |= F_DANGER;

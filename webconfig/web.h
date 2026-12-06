@@ -87,6 +87,7 @@ void sessions_forget_others(const struct session *keep);
 void web_stop_soon(void);                                  /* after this answer has gone: leave */
 const char *web_url(void);
 struct webcert;
+const char *web_https_state(void);                         /* on, off, broken, seed: as in the status file */
 const struct webcert *web_cert(void);                      /* the HTTPS certificate as last looked at (docs/web.md#https) */
 int web_acme_busy(void);                                   /* the ACME client is asking for one now */
 void web_cert_reload(void);                                /* look at the folder again now, after a change */
@@ -104,6 +105,7 @@ char *load_file(const char *path, size_t max);                 /* malloc'd, or N
 
 int tls_load(const char *dir);           /* (re)load the folder's certificate and key if they changed; 1 if HTTPS can be served */
 int tls_ready(void);
+int tls_broken(void);                     /* a certificate is installed but its key or file is no good */
 int tls_accept(struct conn *c, long long deadline_ms);   /* the handshake; 0, or -1 */
 void tls_close(struct conn *c);
 ssize_t conn_recv(struct conn *c, void *buf, size_t n, long long deadline_ms);   /* >0, 0 at the end, -1 */

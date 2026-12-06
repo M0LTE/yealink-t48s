@@ -64,10 +64,10 @@ for i in $(seq 300); do [ "$(status https)" = on ] && break; sleep 0.2; done
 
 # ---- what the phone serves ----
 echo "issued:"
-openssl x509 -in /tmp/phone/https/chain.pem -noout -subject -issuer -dates -ext subjectAltName | sed 's/^/  /'
-openssl x509 -in /tmp/phone/https/chain.pem -noout -text | grep -q "Public Key Algorithm: ML-DSA-65" || fail "the key is not ML-DSA-65"
-openssl x509 -in /tmp/phone/https/chain.pem -noout -ext subjectAltName | grep -q "IP Address:$IP" || fail "the address is not in it"
-openssl x509 -in /tmp/phone/https/chain.pem -noout -ext subjectAltName | grep -q "DNS:phone.example.test" || fail "the DNS name is not in it"
+openssl x509 -in /tmp/phone/https/current/chain.pem -noout -subject -issuer -dates -ext subjectAltName | sed 's/^/  /'
+openssl x509 -in /tmp/phone/https/current/chain.pem -noout -text | grep -q "Public Key Algorithm: ML-DSA-65" || fail "the key is not ML-DSA-65"
+openssl x509 -in /tmp/phone/https/current/chain.pem -noout -ext subjectAltName | grep -q "IP Address:$IP" || fail "the address is not in it"
+openssl x509 -in /tmp/phone/https/current/chain.pem -noout -ext subjectAltName | grep -q "DNS:phone.example.test" || fail "the DNS name is not in it"
 S=$(openssl s_client -connect "$IP:443" -servername phone.example.test -verify_hostname phone.example.test -CAfile /ca/root.pem </dev/null 2>/dev/null)
 echo "$S" | grep -E "^(Protocol|Negotiated TLS1.3 group|Peer signature type|Verify return code)" | sed 's/^/  /'
 echo "$S" | grep -q "Negotiated TLS1.3 group: X25519MLKEM768" || fail "not X25519MLKEM768"
@@ -81,16 +81,16 @@ grep -q "^source=acme$" /tmp/phone/https/state || fail "state"
 echo "  curl: 200 over HTTPS; plain HTTP -> $loc"
 
 # ---- renewal: two thirds of its life gone ----
-FIRST=$(openssl x509 -in /tmp/phone/https/chain.pem -noout -serial)
-END=$(date -d "$(openssl x509 -in /tmp/phone/https/chain.pem -noout -enddate | cut -d= -f2)" +%s)
-START=$(date -d "$(openssl x509 -in /tmp/phone/https/chain.pem -noout -startdate | cut -d= -f2)" +%s)
+FIRST=$(openssl x509 -in /tmp/phone/https/current/chain.pem -noout -serial)
+END=$(date -d "$(openssl x509 -in /tmp/phone/https/current/chain.pem -noout -enddate | cut -d= -f2)" +%s)
+START=$(date -d "$(openssl x509 -in /tmp/phone/https/current/chain.pem -noout -startdate | cut -d= -f2)" +%s)
 kill $WEB; wait $WEB 2>/dev/null || true
 T48_NOW=$((END - (END - START) / 4)) web
 for i in $(seq 300); do
-    [ "$(openssl x509 -in /tmp/phone/https/chain.pem -noout -serial 2>/dev/null)" != "$FIRST" ] && break; sleep 0.2
+    [ "$(openssl x509 -in /tmp/phone/https/current/chain.pem -noout -serial 2>/dev/null)" != "$FIRST" ] && break; sleep 0.2
 done
-[ "$(openssl x509 -in /tmp/phone/https/chain.pem -noout -serial)" != "$FIRST" ] || fail "not renewed"
-echo "renewed: $(openssl x509 -in /tmp/phone/https/chain.pem -noout -serial)"
+[ "$(openssl x509 -in /tmp/phone/https/current/chain.pem -noout -serial)" != "$FIRST" ] || fail "not renewed"
+echo "renewed: $(openssl x509 -in /tmp/phone/https/current/chain.pem -noout -serial)"
 kill $WEB
 echo "---- t48-web ----"
 cat /tmp/web.log

@@ -12,6 +12,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +33,9 @@
 #define SERVER_GROUPS "X25519MLKEM768:SecP384r1MLKEM1024:secp384r1"
 
 static SSL_CTX *server;
-static struct { long long mtime, size, ino; } seen[2];   /* chain.pem, key.pem as last loaded or tried */
+static int broken;                /* a certificate is installed but could not be used */
+static char seen_dir[PATH_MAX];        /* the folder "current" named when last looked at */
+static struct { long long mtime, size, ino; } seen[2];   /* its chain.pem and key.pem then */
 
 static long long now_ms(void)
 {
@@ -68,14 +71,22 @@ static int file_changed(const char *path, int i)
 
 int tls_load(const char *dir)
 {
-    char chain[400], key[400];
-    snprintf(chain, sizeof chain, "%s/%s", dir, WEBCERT_CHAIN);
-    snprintf(key, sizeof key, "%s/%s", dir, WEBCERT_KEY);
-    int changed = file_changed(chain, 0);
+    char cur[400], real[PATH_MAX] = "", chain[PATH_MAX + 20], key[PATH_MAX + 20];
+    /* "current" is resolved once, so the key and the chain both come from the same folder
+     * even if it is swapped while they are read */
+    snprintf(cur, sizeof cur, "%s/%s", dir, WEBCERT_CURRENT);
+    if (!realpath(cur, real)) real[0] = 0;
+    snprintf(chain, sizeof chain, "%s/chain.pem", real);
+    snprintf(key, sizeof key, "%s/key.pem", real);
+    int changed = strcmp(real, seen_dir) != 0;
+    snprintf(seen_dir, sizeof seen_dir, "%s", real);
+    changed |= file_changed(chain, 0);
     changed |= file_changed(key, 1);
     if (!changed) return server != NULL;
     if (server) { SSL_CTX_free(server); server = NULL; }
-    if (seen[0].size < 0 || seen[1].size < 0) return 0;   /* nothing installed: plain HTTP, as before */
+    broken = 0;
+    if (!real[0] || seen[0].size < 0 || seen[1].size < 0) return 0;   /* nothing installed: plain HTTP, as before */
+    broken = 1;
 
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     if (!ctx) { logmsg("https: %s", tls_error()); return 0; }
@@ -89,11 +100,13 @@ int tls_load(const char *dir)
         return 0;
     }
     server = ctx;
+    broken = 0;
     logmsg("https: certificate loaded");
     return 1;
 }
 
 int tls_ready(void) { return server != NULL; }
+int tls_broken(void) { return broken; }
 
 /* ---------- a connection ---------- */
 
@@ -178,26 +191,44 @@ int conn_send(struct conn *c, const void *data, size_t n, long long deadline)
 
 /* ---------- putting a certificate and key in the folder ---------- */
 
-static int write_new(const char *path, BIO *b, int mode)
+static int write_file(const char *path, BIO *b, int mode)
 {
     char *data;
     long n = BIO_get_mem_data(b, &data);
-    char tmp[420];
-    snprintf(tmp, sizeof tmp, "%s.new", path);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
     if (fd < 0) return -1;
     if (fchmod(fd, (mode_t)mode) < 0 || write(fd, data, (size_t)n) != (ssize_t)n || fsync(fd) < 0) {
         close(fd);
-        unlink(tmp);
         return -1;
     }
     return close(fd);
 }
 
+/* the folder "current" named until now, to take away once it is no longer named */
+static void old_generation(const char *dir, char *out, size_t n)
+{
+    char link[400], t[200];
+    snprintf(link, sizeof link, "%s/%s", dir, WEBCERT_CURRENT);
+    ssize_t k = readlink(link, t, sizeof t - 1);
+    out[0] = 0;
+    if (k > 0 && (t[k] = 0, !strchr(t, '/'))) snprintf(out, n, "%s/%s", dir, t);
+}
+
+static void remove_generation(const char *gen)
+{
+    char p[460];
+    if (!gen[0]) return;
+    snprintf(p, sizeof p, "%s/key.pem", gen);
+    unlink(p);
+    snprintf(p, sizeof p, "%s/chain.pem", gen);
+    unlink(p);
+    rmdir(gen);
+}
+
 int tls_store(const char *dir, STACK_OF(X509) *chain, EVP_PKEY *key, const char *source, const char *directory, long long tried,
               const char **why)
 {
-    char kp[400], cp[400], tmp[420];
+    char name[64], gen[400], p[460], link[400], tmp[410], old[400];
     BIO *kb = BIO_new(BIO_s_mem()), *cb = BIO_new(BIO_s_mem());
     int ok = kb && cb;
     *why = "out of memory";
@@ -206,19 +237,24 @@ int tls_store(const char *dir, STACK_OF(X509) *chain, EVP_PKEY *key, const char 
     for (int i = 0; ok && i < sk_X509_num(chain); i++) ok = PEM_write_bio_X509(cb, sk_X509_value(chain, i)) == 1;
     mkdir(dir, 0700);
     chmod(dir, 0700);
-    snprintf(kp, sizeof kp, "%s/%s", dir, WEBCERT_KEY);
-    snprintf(cp, sizeof cp, "%s/%s", dir, WEBCERT_CHAIN);
-    if (ok && (write_new(kp, kb, 0600) < 0 || write_new(cp, cb, 0600) < 0)) { *why = strerror(errno); ok = 0; }
-    /* both are written before either is renamed; the server checks they match before using them */
-    if (ok) {
-        snprintf(tmp, sizeof tmp, "%s.new", kp);
-        if (rename(tmp, kp) < 0) { *why = strerror(errno); ok = 0; }
-        snprintf(tmp, sizeof tmp, "%s.new", cp);
-        if (ok && rename(tmp, cp) < 0) { *why = strerror(errno); ok = 0; }
-    }
+    old_generation(dir, old, sizeof old);
+    /* a new folder with both files, then the link swapped to it in one rename */
+    static int count;
+    snprintf(name, sizeof name, "g%lld-%d-%d", (long long)time(NULL), (int)getpid(), count++);
+    snprintf(gen, sizeof gen, "%s/%s", dir, name);
+    if (ok && mkdir(gen, 0700) < 0 && errno != EEXIST) { *why = strerror(errno); ok = 0; }
+    snprintf(p, sizeof p, "%s/key.pem", gen);
+    if (ok && write_file(p, kb, 0600) < 0) { *why = strerror(errno); ok = 0; }
+    snprintf(p, sizeof p, "%s/chain.pem", gen);
+    if (ok && write_file(p, cb, 0600) < 0) { *why = strerror(errno); ok = 0; }
+    snprintf(link, sizeof link, "%s/%s", dir, WEBCERT_CURRENT);
+    snprintf(tmp, sizeof tmp, "%s.new", link);
+    unlink(tmp);
+    if (ok && (symlink(name, tmp) < 0 || rename(tmp, link) < 0)) { *why = strerror(errno); ok = 0; unlink(tmp); }
     BIO_free(kb);
     BIO_free(cb);
-    if (!ok) return -1;
+    if (!ok) { remove_generation(gen); return -1; }
+    if (strcmp(old, gen)) remove_generation(old);
     struct webcert w;
     webcert_load(dir, &w);
     snprintf(w.source, sizeof w.source, "%s", source);
@@ -261,7 +297,7 @@ int tls_upload(const char *dir, const char *chain_pem, size_t clen, const char *
     if (!key) { ERR_clear_error(); *why = "no PEM private key in the key file"; goto out; }
     x = sk_X509_value(chain, 0);
     if (X509_check_private_key(x, key) != 1) { ERR_clear_error(); *why = "the key does not match the certificate"; goto out; }
-    if (ASN1_TIME_cmp_time_t(X509_get0_notAfter(x), time(NULL)) <= 0) { *why = "the certificate has expired"; goto out; }
+    if (ASN1_TIME_cmp_time_t(X509_get0_notAfter(x), (time_t)webcert_now()) <= 0) { *why = "the certificate has expired"; goto out; }
     if (tls_store(dir, chain, key, "upload", NULL, 0, why) < 0) {
         snprintf(reason, sizeof reason, "not saved: %s", *why);
         *why = reason;

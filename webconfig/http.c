@@ -27,6 +27,7 @@
  * browser, and a phone with 124 MB has better uses for its memory.
  */
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -79,7 +80,8 @@ static int stop_soon;
 static struct session sessions[MAX_SESSIONS];
 static char url[80];              /* how a browser reaches us; "" while there is no address */
 static char bound_ip[32];         /* the address we listen on */
-static int redirecting;           /* a certificate in date is installed: plain HTTP sends browsers to HTTPS */
+static int redirecting;           /* HTTPS is served: plain HTTP sends browsers there */
+static const char *https_state = "off";   /* on, off, broken (installed, not usable), seed (waiting for the random seed) */
 static struct webcert cert;       /* what is installed, looked at once a second */
 static pid_t acme_pid;            /* the ACME client, while it runs (acme.c) */
 static long long acme_started;
@@ -567,6 +569,7 @@ void flash(struct req *r, int bad, const char *fmt, ...)
 
 void web_stop_soon(void) { stop_soon = 1; }
 const char *web_url(void) { return url; }
+const char *web_https_state(void) { return https_state; }
 const struct webcert *web_cert(void) { return &cert; }
 int web_acme_busy(void) { return acme_pid > 0; }
 void web_cert_reload(void) { webcert_load(opt.https, &cert); }
@@ -589,9 +592,8 @@ static void status_write(void)
 {
     static char last[400];
     char text[400], path[300];
-    int n = snprintf(text, sizeof text, "url=%s\npaired=%d\nhttps=%s\nacme=%s\ncert=%lld\n", url, sessions_count(),
-                     redirecting ? "on" : tls_ready() ? "out-of-date" : "off", acme_pid > 0 ? "requesting" : "idle",
-                     cert.have ? cert.leaf.not_after : 0);
+    int n = snprintf(text, sizeof text, "url=%s\npaired=%d\nhttps=%s\nacme=%s\ncert=%lld\n", url, sessions_count(), https_state,
+                     acme_pid > 0 ? "requesting" : "idle", cert.have ? cert.leaf.not_after : 0);
     if (pair.code[0])
         snprintf(text + n, sizeof text - (size_t)n, "pair_code=%s\npair_until=%ld\npair_from=%s\n", pair.code, pair.until, pair.from);
     if (!strcmp(text, last)) return;
@@ -980,11 +982,11 @@ static void handle(struct req *r)
     }
 
     r->s = session_find(r);
-    /* a browser paired over plain HTTP comes to HTTPS: its cookie crossed the network in the clear, so it gets a new one */
+    /* a browser paired over plain HTTP: its cookie crossed the network in the clear, so over HTTPS it pairs again */
     if (r->s && r->c.ssl && !r->s->secure) {
-        random_hex(r->s->token, 32);
-        r->s->secure = 1;
-        add_header("Set-Cookie: t48s=%s; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=2592000\r\n", r->s->token);
+        memset(r->s, 0, sizeof *r->s);
+        r->s = NULL;
+        status_write();
     }
     if (!r->s) {
         if (post && !strcmp(r->path, "/pair/start")) pair_start(r);
@@ -1065,10 +1067,23 @@ static int enabled(void) { return !strcmp(cfg_str("access", "web", "off"), "on")
 
 #define ACME_MS (10 * 60 * 1000)   /* one try, from the directory to the certificate */
 
+/* the HTTP-01 answers a try left: none outlives it */
+static void clear_challenges(void)
+{
+    char d[320], p[460];
+    snprintf(d, sizeof d, "%s/acme", opt.web);
+    DIR *dir = opendir(d);
+    struct dirent *e;
+    while (dir && (e = readdir(dir)))
+        if (e->d_name[0] != '.') { snprintf(p, sizeof p, "%s/%s", d, e->d_name); unlink(p); }
+    if (dir) closedir(dir);
+}
+
 static void acme_done(int status)
 {
     struct webcert w;
     acme_pid = 0;
+    clear_challenges();
     webcert_load(opt.https, &w);
     /* it ended without saying how it went: killed, or it crashed */
     if (!(WIFEXITED(status) && WEXITSTATUS(status) <= 1) && w.last_try < acme_started) {
@@ -1201,6 +1216,7 @@ int main(int argc, char **argv)
         if (inet_pton(AF_INET, host, &fixed) != 1) return usage();
     }
     wopt.port = fixed_port;
+    clear_challenges();
     status_write();
 
     long long next_tick = 0;
@@ -1236,12 +1252,15 @@ int main(int argc, char **argv)
                     if (!said++) logmsg("cannot listen on port %d: %s", fixed_port, strerror(errno));
                 }
             }
-            /* HTTPS while a certificate and its key are installed (tls.c); plain HTTP sends browsers there while it is in date */
+            /* HTTPS while a certificate and its key are installed (tls.c), and plain HTTP sends browsers there, whatever
+             * the certificate's dates: one that blocks renewal must not get plain HTTP back. Not before the random
+             * number generator is seeded, as for making keys (acme.c). */
             long long wall = webcert_now();
             int ready = tls_load(opt.https);
+            int seeded = ready && tls_rng_ready();
             webcert_load(opt.https, &cert);
-            if (tfd >= 0 && !ready) { close(tfd); tfd = -1; logmsg("https: off"); }
-            if (tfd < 0 && ready && fd >= 0) {
+            if (tfd >= 0 && !seeded) { close(tfd); tfd = -1; logmsg("https: off"); }
+            if (tfd < 0 && seeded && fd >= 0) {
                 tfd = listener(&bound, wopt.https_port, !wopt.listen);
                 if (tfd >= 0) logmsg("listening at https://%s:%d/", bound_ip, wopt.https_port);
                 else {
@@ -1249,9 +1268,16 @@ int main(int argc, char **argv)
                     if (!said++) logmsg("cannot listen on port %d: %s", wopt.https_port, strerror(errno));
                 }
             }
+            https_state = tfd >= 0 ? "on" : ready ? "seed" : tls_broken() ? "broken" : "off";
             int was = redirecting;
-            redirecting = tfd >= 0 && webcert_in_date(&cert, wall);
-            if (was != redirecting) logmsg(redirecting ? "https: plain HTTP now sends browsers to HTTPS" : "https: plain HTTP serves pages again");
+            redirecting = tfd >= 0;
+            if (was != redirecting) {
+                logmsg(redirecting ? "https: plain HTTP now sends browsers to HTTPS" : "https: plain HTTP serves pages again");
+                /* browsers paired over plain HTTP pair again over HTTPS */
+                if (redirecting)
+                    for (int i = 0; i < MAX_SESSIONS; i++)
+                        if (sessions[i].token[0] && !sessions[i].secure) memset(&sessions[i], 0, sizeof sessions[i]);
+            }
             make_url();
             int fds[2] = {fd, tfd};
             acme_tick(wall, fds, 2);
