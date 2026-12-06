@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # stand-in: "makes" a host key, and prints a fingerprint for it
 case "$1" in
--t) echo "host key $(date +%s)" > "$4" ;;
+-t) for a; do f=$a; done; echo "host key $(date +%s) $2 $*" > "$f" ;;
 -y) [ -s "$3" ] && echo "Fingerprint: SHA256:6Ru8gBwrS00sNCkM/wL0/lOtLVJuGwKvLVdhZR08WAg" ;;
 esac

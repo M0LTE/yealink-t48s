@@ -29,7 +29,7 @@ for d in "$@"; do
     now=$(date +%s)
     printf 'seen %s\n%s|o|312|1002|Alice Example|1\n%s|i|64|2001|Club bar|2\n%s|m|0|07700900123||1\n' $((now - 100)) $((now - 90000)) $((now - 80000)) $((now - 20000)) > "$T/phone/history"
     echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOeStCLCiE0njMGEkRNUHaNmd+dNxoLC9NECKxV/wLQ9 tom@desk" > "$T/keep/ssh/authorized_keys"
-    printf 'dev=no\nssh=on\nhost_key=SHA256:6Ru8gBwrS00sNCkM/wL0/lOtLVJuGwKvLVdhZR08WAg (ed25519)\ndoor=closed\nkey=ssh-ed25519 tom@desk\nkeys=1\n' > "$T/access/status"
+    printf 'dev=no\nssh=on\nhost_key=SHA256:6Ru8gBwrS00sNCkM/wL0/lOtLVJuGwKvLVdhZR08WAg (ecdsa)\ndoor=closed\nkey=ssh-ed25519 tom@desk\nkeys=1\n' > "$T/access/status"
     "$SB/t48-app" --apps "$T/installed:$SB/apps" --config "$T/config" --data "$T/appdata" install demo >/dev/null
     "$ROOT/webconfig/$O/t48-web" --listen "127.0.0.1:$PORT" --config "$T/config" --state "$T/phone" --apps "$T/installed:$SB/apps" --data "$T/appdata" \
         --apply /bin/true --app "$SB/t48-app" --access "$T/access" --keys "$T/keep" --run "$T/run" 2>"$T/log" &

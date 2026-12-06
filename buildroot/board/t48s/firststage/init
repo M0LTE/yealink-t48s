@@ -33,7 +33,7 @@ rescue() {
     { date; cat /proc/interrupts /proc/uptime /sys/class/net/eth0/address; dmesg; } > /dev/urandom 2>/dev/null
     mkdir -p /root/.ssh /run/dropbear
     chmod 700 /root /root/.ssh
-    dropbearkey -t ed25519 -f /run/dropbear/host >/dev/null 2>&1
+    dropbearkey -t ecdsa -s 521 -f /run/dropbear/host >/dev/null 2>&1
     if [ -s /etc/t48-dev/authorized_keys ]; then
         # one of our own test builds: its keys
         cp /etc/t48-dev/authorized_keys /root/.ssh/authorized_keys

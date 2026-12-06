@@ -15,6 +15,8 @@ Settings, Access, SSH. The phone asks first, and shows its host key's fingerprin
 
 The fingerprint is there so the first `ssh` from a computer can be checked against it. It stays on the Access page afterwards.
 
+The host key is ECDSA P-521, and the server offers the ML-KEM hybrid key exchange (`mlkem768x25519-sha256`) first, then `sntrup761x25519-sha512`, with the classical exchanges as fallback for older clients. A phone that had an Ed25519 host key gets a new one at the next start, so `ssh` warns once about a changed key; clear the old line with `ssh-keygen -R`.
+
 ## Getting your key onto the phone
 
 With SSH on and no keys, nobody can log in. **Add key** opens password login for ten minutes, with a password the phone makes up and shows on its screen:
@@ -62,7 +64,7 @@ cat /run/t48-access/status
 | | |
 |---|---|
 | `/data/config/access` | `ssh=on` or `off` (off when missing) |
-| `/data/access/host_ed25519` | the host key. Made if it is not there |
+| `/data/access/host_ecdsa` | the host key, ECDSA P-521. Made if it is not there; an older Ed25519 one is deleted, so the fingerprint changes once |
 | `/data/access/ssh/authorized_keys` | the keys that can log in. `/root/.ssh` is a link to this folder, so `ssh-copy-id` writes here |
 | `/etc/t48-dev/authorized_keys` | only in a development build |
 | `/run/t48-access/status` | what `t48-access` last did, for the Access page: `dev`, `ssh`, `host_key`, `door`, `door_until`, `key` (one a key: kind and comment), `keys` |
