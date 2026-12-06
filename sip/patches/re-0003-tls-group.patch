@@ -26,9 +26,11 @@ return refuses the message and nothing of it is sent.
 A TLS connection is reused only for the host name its certificate was
 checked against (in any case), or, for a message inside a dialog (its To
 has a tag), to its address given as an address: a Record-Route by
-address. A request for another name at the same address, or outside a
-dialog to an address, gets its own connection and its own check, where
-libre took any connection to the address.
+address; the message is decoded to tell, so only a tag parameter of the
+To header counts, not one inside its URI. A request for another name at
+the same address, or outside a dialog to an address, gets its own
+connection and its own check, where libre took any connection to the
+address.
 
 SPDX-License-Identifier: BSD-3-Clause
 
@@ -201,65 +203,26 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  }
  
  
-@@ -222,11 +247,87 @@ static struct le *transp_apply_all(struct sip *sip, enum sip_transp tp, int af,
+@@ -222,11 +247,48 @@ static struct le *transp_apply_all(struct sip *sip, enum sip_transp tp, int af,
  }
  
  
-+/* a header value between p and end has a tag parameter: ";tag=", in any
-+   case, spaces allowed after the ';' */
-+static bool has_tag(const char *p, const char *end)
++/* a message inside a dialog: a request or response whose To has a tag, as
++   libre decodes it (a header parameter, not one inside the URI) */
++static bool in_dialog(struct mbuf *mb)
 +{
-+	for (; p < end; p++) {
-+		const char *q = p + 1;
++	struct sip_msg *msg = NULL;
++	size_t pos = mb->pos;
++	bool tag;
 +
-+		if (*p != ';')
-+			continue;
-+		while (q < end && (*q == ' ' || *q == '\t'))
-+			q++;
-+		if (end - q >= 4 && (q[0] | 0x20) == 't' &&
-+		    (q[1] | 0x20) == 'a' && (q[2] | 0x20) == 'g' &&
-+		    q[3] == '=')
-+			return true;
-+	}
++	if (sip_msg_decode(&msg, mb))
++		tag = false;
++	else
++		tag = pl_isset(&msg->to.tag);
++	mb->pos = pos;
++	mem_deref(msg);
 +
-+	return false;
-+}
-+
-+
-+/* a message inside a dialog: a request or response whose To has a tag */
-+static bool in_dialog(const struct mbuf *mb)
-+{
-+	const char *p = (const char *)mbuf_buf(mb);
-+	const char *end = p + mbuf_get_left(mb);
-+	bool first = true;
-+
-+	while (p < end) {
-+		const char *eol = memchr(p, '\n', end - p);
-+		const char *le = eol ? eol : end, *c;
-+		struct pl name;
-+		size_t n;
-+
-+		if (le > p && le[-1] == '\r')
-+			le--;
-+		if (le == p && !first)
-+			return false;           /* the body */
-+		c = memchr(p, ':', le - p);
-+		if (!first && c) {
-+			for (n = c - p; n && (p[n - 1] == ' ' ||
-+					      p[n - 1] == '\t'); n--)
-+				;
-+			name.p = p;
-+			name.l = n;
-+
-+			if (!pl_strcasecmp(&name, "To") ||
-+			    !pl_strcasecmp(&name, "t"))
-+				return has_tag(c + 1, le);
-+		}
-+		first = false;
-+		p = eol ? eol + 1 : end;
-+	}
-+
-+	return false;
++	return tag;
 +}
 +
 +
@@ -290,7 +253,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  	le = list_head(hash_list(sip->ht_conn, sa_hash(paddr, SA_ALL)));
  
  	for (; le; le = le->next) {
-@@ -242,10 +343,23 @@ static struct sip_conn *conn_find(struct sip *sip, const struct sa *paddr,
+@@ -242,10 +304,23 @@ static struct sip_conn *conn_find(struct sip *sip, const struct sa *paddr,
  		if (!sa_cmp(&conn->paddr, paddr, SA_ALL))
  			continue;
  
@@ -315,7 +278,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  }
  
  
-@@ -640,6 +754,30 @@ static void tcp_estab_handler(void *arg)
+@@ -640,6 +715,30 @@ static void tcp_estab_handler(void *arg)
  	tcp_conn_local_get(conn->tc, &conn->laddr);
  #endif
  
@@ -346,7 +309,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  	conn->established = true;
  
  	le = list_head(&conn->ql);
-@@ -650,12 +788,18 @@ static void tcp_estab_handler(void *arg)
+@@ -650,12 +749,18 @@ static void tcp_estab_handler(void *arg)
  		bool qentp_set = qent->qentp ? true : false;
  		le = le->next;
  
@@ -371,7 +334,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			qent->transph(err, qent->arg);
  
-@@ -770,20 +914,40 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+@@ -770,20 +875,40 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
  	struct sip_conn *conn, *new_conn = NULL;
  	struct sip_conncfg *conncfg;
  	struct sip_connqent *qent;
@@ -414,7 +377,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		trace_send(sip,
  			   secure ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
  			   conn,
-@@ -873,6 +1037,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
+@@ -873,6 +998,8 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
  		}
  
  		err |= tls_set_verify_server(conn->sc, host);
@@ -423,7 +386,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			goto out;
  	}
-@@ -930,15 +1096,19 @@ static void websock_estab_handler(void *arg)
+@@ -930,15 +1057,19 @@ static void websock_estab_handler(void *arg)
  		bool qentp_set = qent->qentp ? true : false;
  		le = le->next;
  
@@ -451,7 +414,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		if (err)
  			qent->transph(err, qent->arg);
  
-@@ -1035,6 +1205,10 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
+@@ -1035,6 +1166,10 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
  		if (!conn->established)
  			goto enqueue;
  
@@ -462,7 +425,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		trace_send(sip,
  			   secure ? SIP_TRANSP_WSS : SIP_TRANSP_WS,
  			   conn,
-@@ -1604,6 +1778,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1604,6 +1739,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  			sock = transp->sock;
  		}
  
@@ -474,7 +437,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  		trace_send(sip, tp, sock, &dsttmp, mb);
  
  		err = udp_send(sock, &dsttmp, mb);
-@@ -1623,6 +1802,12 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1623,6 +1763,12 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  					return err;
  			}
  
@@ -487,7 +450,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  			trace_send(sip, tp, conn, &dsttmp, mb);
  
  			err = tcp_send(conn->tc, mb);
-@@ -1650,6 +1835,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
+@@ -1650,6 +1796,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
  		conn = sock;
  		if (conn && conn->websock_conn) {
  
@@ -499,7 +462,7 @@ diff --git a/src/sip/transp.c b/src/sip/transp.c
  			trace_send(sip, tp, conn, &dsttmp, mb);
  
  			err = websock_send(conn->websock_conn, WEBSOCK_BIN,
-@@ -2011,6 +2201,64 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
+@@ -2011,6 +2162,64 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
  }
  
  

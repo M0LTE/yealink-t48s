@@ -27,7 +27,7 @@
 #      check each; a certificate for one name only: the other account's own
 #      handshake fails its name check; an account whose server is given by
 #      address, quantum-safe only, does not ride on that connection, also
-#      after a retry
+#      after a retry, nor does its call to a URI with ;tag=x
 #   3. TLS 1.2 only; secp384r1 only (a retry, classic); SecP256r1MLKEM768
 #      only (a retry, post-quantum, with OpenSSL 4.1)
 #   4. quantum-safe only with UDP, TCP or DTLS-SRTP: the account is not used
@@ -371,6 +371,29 @@ sed 's/^/  ctrl: /' $W/uareg.log
 grep -h "erin@127.0.0.1" $W/dave/log | grep -i "regist\|t48pq" | sort -u | head -4 | sed 's/^/  log: /'
 check "a server given by address does not ride on another name's connection, also after a retry" \
     '[ "$rd" = "1 X25519MLKEM768 True -" ] && [ "${re%% *}" = 0 ] && [ "$(echo "$re" | cut -d" " -f3)" = False ] && [ "$(grep -c "erin@127.0.0.1.*Register:" $W/dave/log)" -ge 2 ] && ! grep -q "REGISTER erin" $W/kamailio.log'
+# erin calls an address whose URI carries ;tag=x: a URI parameter, not the To
+# header's tag, so not inside a dialog, and the INVITE with its keys must get
+# its own handshake (which fails) rather than dave's connection
+mis=$(grep -c "IP address mismatch" $W/dave/log || true)
+PYTHONPATH="$SIP/test" python3 -c '
+import sys, time
+from ctrl import Ctrl
+c = Ctrl("dave", sys.argv[1])
+c.events = []
+print(c.cmd("dial", "sip:bob@127.0.0.1;tag=x", account="sip:erin@127.0.0.1"))
+end = time.time() + 8
+while time.time() < end:
+    e = c._recv_one(end - time.time())
+    if e is None:
+        break
+    if e.get("type") in ("CALL_CLOSED", "MODULE"):
+        print(e.get("type"), e.get("param"))
+        if e.get("type") == "CALL_CLOSED":
+            break
+' $W/dave/run/ctrl.sock > $W/tagdial.log 2>&1 || true
+sed 's/^/  ctrl: /' $W/tagdial.log
+check "a dialled URI with ;tag=x is outside a dialog: its own handshake, refused, nothing reached the server" \
+    'grep -q "^CALL_CLOSED" $W/tagdial.log && [ "$(grep -c "IP address mismatch" $W/dave/log)" -gt "$mis" ] && ! grep -q "erin" $W/kamailio.log'
 stop
 kam_stop
 
