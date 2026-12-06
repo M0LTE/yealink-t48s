@@ -265,6 +265,10 @@ static void step(long long now)
     } else if (!strcmp(cmd, "run")) {
         /* a command for the PC's shell, such as making the far end of a test call do something */
         if (system(line + 4) != 0) fail("the command failed");
+    } else if (!strcmp(cmd, "clock")) {
+        /* the wall clock the certificate screens read (webcert_now), seconds since 1970; "off": the real one */
+        if (!strcmp(a, "off")) unsetenv("T48_NOW");
+        else setenv("T48_NOW", a, 1);
     } else if (!strcmp(cmd, "waitlog")) {
         /* the rest of the line, as it is: until a line of the log has it */
         struct stat st;

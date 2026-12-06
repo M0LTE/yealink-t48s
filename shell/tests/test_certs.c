@@ -159,6 +159,47 @@ int main(void)
         free(big);
     }
 
+    /* the key and signature kinds and the subjectAltName (issue #112): the root above is P-256 */
+    n = cert_read((const unsigned char *)ROOT, strlen(ROOT), der, len, 1, &why);
+    CHECK(n == 1 && cert_info(der[0], len[0], &c, &why) == 0 && !strcmp(c.key, "ECDSA P-256") && !strcmp(c.sig, "ECDSA") &&
+          !c.key_mldsa && !c.sig_mldsa && !c.names[0], "a P-256 root, no names");
+    if (n == 1) free(der[0]);
+    {
+        /* an ML-DSA-65 leaf under an ML-DSA-65 intermediate, and an RSA-2048 one, from files made for
+         * this test (tests/certs, keys thrown away) */
+        static unsigned char file[CERT_FILE_MAX];
+        FILE *f = fopen("tests/certs/pq-chain.pem", "r");
+        size_t got = f ? fread(file, 1, sizeof file, f) : 0;
+        if (f) fclose(f);
+        n = cert_read(file, got, der, len, 4, &why);
+        CHECK(n == 2, "the ML-DSA chain is read");
+        CHECK(n == 2 && cert_info(der[0], len[0], &c, &why) == 0, "the ML-DSA leaf's fields");
+        CHECK(!strcmp(c.key, "ML-DSA-65") && c.key_mldsa && !strcmp(c.sig, "ML-DSA-65") && c.sig_mldsa, "ML-DSA-65, signed with ML-DSA-65");
+        CHECK(!strcmp(c.names, "192.0.2.10, phone.example.com, 2001:db8:0:0:0:0:0:1"), "its names");
+        CHECK(cert_has_ip(der[0], len[0], "192.0.2.10") && !cert_has_ip(der[0], len[0], "192.0.2.1") &&
+              !cert_has_ip(der[0], len[0], "92.0.2.10") && !cert_has_ip(der[0], len[0], ""), "an address is a whole item");
+        CHECK(n == 2 && cert_info(der[1], len[1], &c, &why) == 0 && c.ca && !strcmp(c.sig, "ML-DSA-87"), "the intermediate, signed by ML-DSA-87");
+        if (n == 2) {
+            /* every cut and some changed bytes of the big one: still inside bounds */
+            for (size_t k = 0; k < len[0]; k++) CHECK(cert_info(der[0], k, &c, &why) < 0, "an ML-DSA certificate cut short is refused");
+            for (int t = 0; t < 5000; t++) {
+                static unsigned char m[CERT_DER_MAX];
+                memcpy(m, der[0], len[0]);
+                for (int j = rand() % 8; j >= 0; j--) m[rand() % len[0]] = (unsigned char)rand();
+                if (cert_info(m, len[0], &c, &why) == 0)
+                    CHECK(strlen(c.names) < sizeof c.names && strlen(c.key) < sizeof c.key, "names and key stay in bounds");
+            }
+        }
+        while (n > 0) free(der[--n]);
+        f = fopen("tests/certs/rsa-leaf.pem", "r");
+        got = f ? fread(file, 1, sizeof file, f) : 0;
+        if (f) fclose(f);
+        n = cert_read(file, got, der, len, 1, &why);
+        CHECK(n == 1 && cert_info(der[0], len[0], &c, &why) == 0 && !strcmp(c.key, "RSA-2048") && !strcmp(c.sig, "RSA") &&
+              !strcmp(c.names, "192.0.2.11"), "an RSA-2048 certificate");
+        if (n == 1) free(der[0]);
+    }
+
     /* the folder: save, list, remove; ids that are not ids */
     {
         char dir[] = "/tmp/t48-certs-XXXXXX";

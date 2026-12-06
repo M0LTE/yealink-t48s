@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* Root certificates the owner adds for SIP over TLS (issue #78, docs/sip.md#certificates):
+/* Root certificates the owner adds for SIP over TLS (issue #78, docs/sip.md#certificates), and the
+ * web setup page's own certificate (issue #112, docs/web.md#https):
  * reading PEM or DER, the few fields the screens show, and the folder they are kept in. The
  * shell lists them; the web setup page adds and removes them. Nothing here checks a signature:
  * t48-sip hands the files to baresip, whose OpenSSL does the checking. */
@@ -18,6 +19,10 @@ struct cert {
     long long not_before, not_after;   /* seconds since 1970, UTC */
     int ca;                      /* basic constraints say CA */
     int self_signed;             /* issuer and subject are the same name: a root */
+    char key[24];                /* its public key: "ML-DSA-65", "ECDSA P-384", "RSA-2048", "Ed25519", "Other" */
+    char sig[16];                /* how its issuer signed it: "ML-DSA-87", "ECDSA", "RSA", "Ed25519", "Other" */
+    int key_mldsa, sig_mldsa;    /* the key, the signature, are ML-DSA (any level), by object identifier */
+    char names[120];             /* subjectAltName: addresses and DNS names, ", " between them; "" for none */
 };
 
 /* The certificates in a file: PEM (each CERTIFICATE block; other blocks are skipped) or one DER
@@ -32,6 +37,8 @@ int cert_save(const char *dir, const unsigned char *der, size_t len, const char 
 int cert_list(const char *dir, struct cert *out, int max);
 /* Take one out by its id. 0, or -1 if the id is not one or there is no such file. */
 int cert_remove(const char *dir, const char *id);
+/* Is this IPv4 address (dotted) one of the certificate's subjectAltName addresses? 1 or 0 */
+int cert_has_ip(const unsigned char *der, size_t len, const char *ip);
 /* A date as the screens show it, 2027-01-14 */
 void cert_date(long long t, char *out, size_t n);
 

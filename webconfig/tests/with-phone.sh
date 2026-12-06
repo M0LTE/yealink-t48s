@@ -18,7 +18,7 @@ rm -rf simdata web.log
 mkdir -p shots
 status=0
 T48_BACKLIGHT=simdata/bl ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config \
-    --state simdata/state --access simdata/access --web simdata/web --apply "$HERE/apply.sh" \
+    --state simdata/state --access simdata/access --web simdata/web --https simdata/https --apply "$HERE/apply.sh" \
     --script "$HERE/phone.script" 2> sim.log || status=1
 [ -f simdata/web.pid ] && kill "$(cat simdata/web.pid)" 2>/dev/null || true
 cat sim.log

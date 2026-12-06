@@ -86,6 +86,7 @@ struct options {
     const char *access;  /* folder where t48-access leaves its status file (docs/access.md) */
     const char *notice;  /* a file of one or two lines shown on the idle screen while it exists (t48-live), NULL: none */
     const char *web;     /* folder where the web setup page leaves its status file (docs/web.md), NULL: none */
+    const char *https;   /* folder of the web setup page's certificate and key (docs/web.md#https) */
     const char *runner;  /* simulator: a program to run apps with, such as qemu-arm for the phone's own builds */
     const char *screen;  /* simulator: the screen's size, "480x272" */
     const char *model;   /* simulator: "t46s" is that phone's screen and keys: 480x272, 16 bits, upside down, no touch, soft keys */
@@ -397,6 +398,7 @@ int watch_key(int code, int down);           /* 1: the key was for the pairing b
 int watch_touch(int state, int x, int y);
 const char *watch_web_url(void);             /* "" until the web page is running */
 int watch_web_paired(void);                  /* browsers paired with it */
+int watch_web_acme(void);                    /* it is asking its ACME CA for a certificate now */
 const char *watch_state(const char *key);
 
 /* ---------- lamps (leds.c) ---------- */

@@ -53,7 +53,7 @@ static int der_want(struct der *d, int t, struct der *in)
 /* ---------- names and dates ---------- */
 
 static const unsigned char OID_CN[] = {0x55, 0x04, 0x03}, OID_O[] = {0x55, 0x04, 0x0a}, OID_OU[] = {0x55, 0x04, 0x0b};
-static const unsigned char OID_BC[] = {0x55, 0x1d, 0x13};
+static const unsigned char OID_BC[] = {0x55, 0x1d, 0x13}, OID_SAN[] = {0x55, 0x1d, 0x11};
 
 static int oid_is(const struct der *o, const unsigned char *want, size_t n)
 {
@@ -102,6 +102,90 @@ static int name_read(struct der name, char *out, size_t n)
     snprintf(out, n, "%s", cn[0] ? cn : o[0] ? o : ou[0] ? ou : "No name");
     return 0;
 }
+
+/* ---------- keys and signatures, by object identifier ---------- */
+
+static const unsigned char OID_MLDSA[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03};   /* .17, .18, .19 follow */
+static const unsigned char OID_EC[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
+static const unsigned char OID_ECDSA_SIG[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03};    /* .2 to .4: SHA-256 to SHA-512 */
+static const unsigned char OID_RSA[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01};    /* .1 the key; .5, .10 to .13 signatures */
+static const unsigned char OID_P256[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
+static const unsigned char OID_P384[] = {0x2b, 0x81, 0x04, 0x00, 0x22}, OID_P521[] = {0x2b, 0x81, 0x04, 0x00, 0x23};
+static const unsigned char OID_ED25519[] = {0x2b, 0x65, 0x70}, OID_ED448[] = {0x2b, 0x65, 0x71};
+
+/* ML-DSA-44, -65 or -87: its level, else 0 */
+static int mldsa_level(const struct der *o)
+{
+    if (o->end - o->p != 9 || memcmp(o->p, OID_MLDSA, 8)) return 0;
+    return o->p[8] == 0x11 ? 44 : o->p[8] == 0x12 ? 65 : o->p[8] == 0x13 ? 87 : 0;
+}
+
+static int oid_under(const struct der *o, const unsigned char *arc, size_t n)
+{
+    return (size_t)(o->end - o->p) == n + 1 && !memcmp(o->p, arc, n);
+}
+
+/* an AlgorithmIdentifier's own OID */
+static int alg_oid(struct der alg, struct der *oid)
+{
+    return der_want(&alg, 0x06, oid);
+}
+
+/* the signature algorithm, named by the kind of key that made it */
+static void sig_read(struct der alg, struct cert *c)
+{
+    struct der o;
+    int lvl;
+    snprintf(c->sig, sizeof c->sig, "Other");
+    if (alg_oid(alg, &o) < 0) return;
+    if ((lvl = mldsa_level(&o))) { snprintf(c->sig, sizeof c->sig, "ML-DSA-%d", lvl); c->sig_mldsa = 1; }
+    else if (oid_under(&o, OID_ECDSA_SIG, sizeof OID_ECDSA_SIG)) snprintf(c->sig, sizeof c->sig, "ECDSA");
+    else if (oid_under(&o, OID_RSA, sizeof OID_RSA) && o.p[8] != 1) snprintf(c->sig, sizeof c->sig, "RSA");
+    else if (oid_is(&o, OID_ED25519, 3)) snprintf(c->sig, sizeof c->sig, "Ed25519");
+    else if (oid_is(&o, OID_ED448, 3)) snprintf(c->sig, sizeof c->sig, "Ed448");
+}
+
+/* SubjectPublicKeyInfo's contents: the key's kind, its curve, or an RSA modulus's bits */
+static void key_read(struct der spki, struct cert *c)
+{
+    struct der alg, o, bits, rsa, n, curve;
+    int lvl;
+    snprintf(c->key, sizeof c->key, "Other");
+    if (der_want(&spki, 0x30, &alg) < 0 || der_want(&alg, 0x06, &o) < 0) return;
+    if ((lvl = mldsa_level(&o))) { snprintf(c->key, sizeof c->key, "ML-DSA-%d", lvl); c->key_mldsa = 1; }
+    else if (oid_is(&o, OID_EC, sizeof OID_EC)) {
+        const char *name = "ECDSA";
+        if (der_want(&alg, 0x06, &curve) == 0)
+            name = oid_is(&curve, OID_P256, sizeof OID_P256) ? "ECDSA P-256" : oid_is(&curve, OID_P384, sizeof OID_P384) ? "ECDSA P-384" :
+                   oid_is(&curve, OID_P521, sizeof OID_P521) ? "ECDSA P-521" : "ECDSA";
+        snprintf(c->key, sizeof c->key, "%s", name);
+    } else if (oid_under(&o, OID_RSA, sizeof OID_RSA) && o.p[8] == 1) {
+        snprintf(c->key, sizeof c->key, "RSA");
+        /* BIT STRING: a byte of unused bits, then RSAPublicKey { modulus, exponent } */
+        if (der_want(&spki, 0x03, &bits) < 0 || bits.p == bits.end || *bits.p++ != 0) return;
+        if (der_want(&bits, 0x30, &rsa) < 0 || der_want(&rsa, 0x02, &n) < 0) return;
+        while (n.p < n.end && !*n.p) n.p++;
+        if (n.p == n.end) return;
+        long b = (long)(n.end - n.p) * 8;
+        for (unsigned char top = *n.p; !(top & 0x80); top <<= 1) b--;
+        snprintf(c->key, sizeof c->key, "RSA-%ld", b);
+    } else if (oid_is(&o, OID_ED25519, 3)) snprintf(c->key, sizeof c->key, "Ed25519");
+    else if (oid_is(&o, OID_ED448, 3)) snprintf(c->key, sizeof c->key, "Ed448");
+}
+
+/* one name of a subjectAltName as text: [2] dNSName, [7] iPAddress (IPv4 or IPv6); else "" */
+static void san_text(int tag, const struct der *v, char *out, size_t n)
+{
+    size_t len = (size_t)(v->end - v->p);
+    out[0] = 0;
+    if (tag == 0x82) name_text(0x16, v, out, n);
+    else if (tag == 0x87 && len == 4) snprintf(out, n, "%u.%u.%u.%u", v->p[0], v->p[1], v->p[2], v->p[3]);
+    else if (tag == 0x87 && len == 16) {
+        size_t k = 0;
+        for (int i = 0; i < 16 && k + 6 < n; i += 2) k += (size_t)snprintf(out + k, n - k, "%s%x", i ? ":" : "", v->p[i] << 8 | v->p[i + 1]);
+    }
+}
+
 
 /* days since 1970-01-01 of a civil date (Howard Hinnant's days_from_civil) */
 static long long days_from_civil(long long y, unsigned m, unsigned d)
@@ -153,7 +237,8 @@ void cert_date(long long t, char *out, size_t n)
 
 /* ---------- one certificate ---------- */
 
-/* basicConstraints' cA, from the extensions ([3]). Unknown extensions are passed over. */
+/* basicConstraints' cA and the subjectAltName's names, from the extensions ([3]). Unknown
+ * extensions are passed over. */
 static void extensions_read(struct der ext, struct cert *c)
 {
     struct der seq, e, oid, val, bc, b;
@@ -163,15 +248,39 @@ static void extensions_read(struct der ext, struct cert *c)
         if (der_want(&seq, 0x30, &e) < 0 || der_want(&e, 0x06, &oid) < 0) return;
         if (der_next(&e, &tag, &val, NULL) < 0) return;
         if (tag == 0x01 && der_next(&e, &tag, &val, NULL) < 0) return;    /* critical */
-        if (tag != 0x04 || !oid_is(&oid, OID_BC, 3)) continue;
+        if (tag != 0x04) continue;
+        if (oid_is(&oid, OID_SAN, 3)) {
+            size_t k = 0;
+            if (der_want(&val, 0x30, &bc) < 0) return;
+            while (bc.p < bc.end && der_next(&bc, &tag, &b, NULL) == 0) {
+                char one[48];
+                san_text(tag, &b, one, sizeof one);
+                if (!one[0] || k + strlen(one) + 3 >= sizeof c->names) continue;
+                k += (size_t)snprintf(c->names + k, sizeof c->names - k, "%s%s", k ? ", " : "", one);
+            }
+            continue;
+        }
+        if (!oid_is(&oid, OID_BC, 3)) continue;
         if (der_want(&val, 0x30, &bc) < 0) return;
         if (bc.p < bc.end && der_next(&bc, &tag, &b, NULL) == 0 && tag == 0x01 && b.end - b.p == 1 && b.p[0]) c->ca = 1;
     }
 }
 
+int cert_has_ip(const unsigned char *der, size_t len, const char *ip)
+{
+    struct cert c;
+    const char *why;
+    char list[sizeof c.names + 4], want[24];
+    if (!ip[0] || cert_info(der, len, &c, &why) < 0) return 0;
+    snprintf(list, sizeof list, ", %s,", c.names);
+    snprintf(want, sizeof want, ", %s,", ip);
+    /* a list item, whole: 10.0.0.1 is not in 10.0.0.12 */
+    return strstr(list, want) != NULL;
+}
+
 int cert_info(const unsigned char *der, size_t len, struct cert *c, const char **why)
 {
-    struct der all = {der, der + len}, cert, tbs, x, issuer, subject, validity;
+    struct der all = {der, der + len}, cert, tbs, x, sigalg, issuer, subject, validity;
     const unsigned char *is, *ss;
     int tag;
     uint64_t h = 0xcbf29ce484222325ull;
@@ -180,7 +289,7 @@ int cert_info(const unsigned char *der, size_t len, struct cert *c, const char *
     *why = "Not a certificate";
     if (len > CERT_DER_MAX) { *why = "Certificate too large"; return -1; }
     if (der_want(&all, 0x30, &cert) < 0 || all.p != all.end) return -1;
-    if (der_want(&cert, 0x30, &tbs) < 0 || der_want(&cert, 0x30, &x) < 0 || der_want(&cert, 0x03, &x) < 0 || cert.p != cert.end)
+    if (der_want(&cert, 0x30, &tbs) < 0 || der_want(&cert, 0x30, &sigalg) < 0 || der_want(&cert, 0x03, &x) < 0 || cert.p != cert.end)
         return -1;
     if (der_next(&tbs, &tag, &x, NULL) < 0) return -1;
     if (tag == 0xa0 && der_next(&tbs, &tag, &x, NULL) < 0) return -1;     /* version */
@@ -192,6 +301,8 @@ int cert_info(const unsigned char *der, size_t len, struct cert *c, const char *
     if (der_next(&validity, &tag, &x, NULL) < 0 || time_read(tag, &x, &c->not_after) < 0) { *why = "Bad date in certificate"; return -1; }
     if (der_next(&tbs, &tag, &subject, &ss) < 0 || tag != 0x30 || name_read(subject, c->subject, sizeof c->subject) < 0) return -1;
     if (der_want(&tbs, 0x30, &x) < 0) return -1;                            /* the public key */
+    key_read(x, c);
+    sig_read(sigalg, c);
     while (tbs.p < tbs.end) {
         if (der_next(&tbs, &tag, &x, NULL) < 0) return -1;
         if (tag == 0xa3) extensions_read(x, c);

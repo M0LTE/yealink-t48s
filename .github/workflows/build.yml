@@ -58,8 +58,17 @@ jobs:
       - name: Shell tests (the simulator scripts)
         run: make -C shell check
 
+      # its HTTPS needs OpenSSL 3.5 or later (ML-KEM, ML-DSA); this runner has 3.0, so the phone's own version is built
+      - name: OpenSSL 4.1 for the web setup page (cached)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/t48-openssl-4.1.0
+          key: host-openssl-${{ hashFiles('tools/host-openssl.sh') }}
+
       - name: Web setup page tests (the handlers, then with the shell)
-        run: make -C webconfig check
+        run: |
+          sh tools/host-openssl.sh
+          make -C webconfig check OPENSSL=$HOME/.cache/t48-openssl-4.1.0
 
       - name: Updater tests (check, install and kernel from a channel, release signatures, on files)
         run: sh tools/test-update.sh

@@ -41,6 +41,7 @@ struct options opt = {
     .access = "/run/t48-access",
     .notice = "/run/t48-notice",
     .web = "/run/t48-web",
+    .https = "/data/https",
 };
 
 enum screen { SCR_IDLE, SCR_LAUNCHER, SCR_APP, SCR_CALL, SCR_MESSAGE, SCR_HISTORY, SCR_SETTINGS, SCR_CONTACTS, SCR_KEYS };
@@ -1136,6 +1137,7 @@ static void usage(void)
         "  --access DIR     where t48-access leaves its status file (%s)\n"
         "  --notice FILE    one or two lines to show on the idle screen while it exists (%s)\n"
         "  --web DIR        where the web setup page leaves its status file (%s)\n"
+        "  --https DIR      the web setup page's certificate (%s)\n"
         "  --app ID         start this app straight away\n"
         "simulator only:\n"
         "  --script FILE    input script, - for standard input (see docs/shell.md)\n"
@@ -1147,14 +1149,14 @@ static void usage(void)
         "also: t48-app (install, update and remove apps) and t48-config (settings), each with its own help\n",
         opt.apps, opt.data, opt.config, opt.state, opt.sip ? opt.sip : "none", opt.audio ? opt.audio : "none", opt.fb,
         opt.apply ? opt.apply : "none", opt.update ? opt.update : "none", opt.access, opt.notice ? opt.notice : "none",
-        opt.web ? opt.web : "none");
+        opt.web ? opt.web : "none", opt.https);
 }
 
 int main(int argc, char **argv)
 {
     const char *me = strrchr(argv[0], '/');
     int sim = !strcmp(me ? me + 1 : argv[0], "t48-sim");
-    static char sim_data[64];
+    static char sim_data[64], sim_https[80];
 
     /* the same program is the two command-line tools */
     me = me ? me + 1 : argv[0];
@@ -1185,6 +1187,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--access")) dst = &opt.access;
         else if (!strcmp(argv[i], "--notice")) dst = &opt.notice;
         else if (!strcmp(argv[i], "--web")) dst = &opt.web;
+        else if (!strcmp(argv[i], "--https")) dst = &opt.https;
         else if (!strcmp(argv[i], "--screen")) dst = &opt.screen;
         else if (!strcmp(argv[i], "--model")) dst = &opt.model;
         if (!dst || i + 1 >= argc) { usage(); return 2; }
@@ -1192,19 +1195,22 @@ int main(int argc, char **argv)
     }
     if (sim) {
         /* keep a PC's /data out of it unless asked */
-        int data_set = 0, apps_set = 0, config_set = 0, state_set = 0, access_set = 0;
+        int data_set = 0, apps_set = 0, config_set = 0, state_set = 0, access_set = 0, https_set = 0;
         for (int i = 1; i < argc; i++) {
             data_set |= !strcmp(argv[i], "--data");
             apps_set |= !strcmp(argv[i], "--apps");
             config_set |= !strcmp(argv[i], "--config");
             state_set |= !strcmp(argv[i], "--state");
             access_set |= !strcmp(argv[i], "--access");
+            https_set |= !strcmp(argv[i], "--https");
         }
         snprintf(sim_data, sizeof sim_data, "/tmp/t48-sim-%d", (int)getuid());
         if (!data_set) opt.data = sim_data;
         if (!config_set) opt.config = sim_data;
         if (!state_set) opt.state = sim_data;
         if (!access_set) opt.access = sim_data;
+        snprintf(sim_https, sizeof sim_https, "%s/https", sim_data);
+        if (!https_set) opt.https = sim_https;
         if (!apps_set) opt.apps = "apps";
     }
     be = sim ? &be_sim : &be_fb;

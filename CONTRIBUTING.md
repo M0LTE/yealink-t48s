@@ -29,7 +29,7 @@ Every setting and every status the phone shows is also on the web setup page, wi
 
 ## Testing without a phone
 
-Plain `make`, a C compiler and python3 are enough for most of it.
+Plain `make`, a C compiler and python3 are enough for most of it. The web setup page also needs OpenSSL 3.5 or later; `tools/host-openssl.sh` builds the phone's version where the PC's is older, then `make -C webconfig check OPENSSL=~/.cache/t48-openssl-4.1.0`.
 
 ```
 make -C shell check              # the screens in the simulator; pictures in shell/build/shots/

@@ -13,7 +13,7 @@ CFLAGS ?= -O2
 AUDIOD_INCLUDE ?= ../audiod/include
 CFLAGS += -std=gnu99 -Wall -Wextra -Wno-format-truncation -D_GNU_SOURCE -ffunction-sections -fdata-sections -I../libt48/include -I$(AUDIOD_INCLUDE)
 LIB ?= ../libt48/$(O)/libt48.a
-SRC = main.c ui.c fit.c app.c manifest.c phone.c contacts.c sipc.c audioc.c leds.c backlight.c be_fb.c be_sim.c config.c settings.c pkg.c watch.c keytest.c dialplan.c certs.c names.c ports.c e2ekeys.c
+SRC = main.c ui.c fit.c app.c manifest.c phone.c contacts.c sipc.c audioc.c leds.c backlight.c be_fb.c be_sim.c config.c settings.c pkg.c watch.c keytest.c dialplan.c certs.c webcert.c names.c ports.c e2ekeys.c
 # what About shows; Buildroot passes it in, as its copy of the source has no git
 T48_VERSION ?= $(shell git describe --always --dirty 2>/dev/null)
 ifneq ($(T48_VERSION),)
@@ -28,7 +28,7 @@ $(LIB): FORCE
 	$(MAKE) -C ../libt48 CC="$(CC)" O=$(O)
 endif
 
-$(O)/t48-shell: $(SRC) shell.h zones.h dialplan.h certs.h names.h $(LIB)
+$(O)/t48-shell: $(SRC) shell.h zones.h dialplan.h certs.h webcert.h names.h $(LIB)
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $(SRC) $(LIB)
 
@@ -93,7 +93,7 @@ $(O)/feeds: $(O)/apps $(O)/extra tests/mkfeeds.sh ../sdk/t48-pack
 	sh tests/mkfeeds.sh $(O)
 
 # apps installed by a test go in simdata/installed, settings in simdata/config
-SIM = ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state --access simdata/access --notice simdata/notice --apply ../tests/access/apply.sh --update ../tests/update/update.sh
+SIM = ./t48-sim --apps simdata/installed:apps --data simdata/appdata --config simdata/config --state simdata/state --access simdata/access --https simdata/https --notice simdata/notice --apply ../tests/access/apply.sh --update ../tests/update/update.sh
 
 # the official feed in the tests is one on disk with no apps, as the tests never reach the internet,
 # and a feed that does not answer is given up on after 2 seconds rather than 15 (shell/pkg.c)
@@ -109,14 +109,20 @@ $(O)/test_certs: tests/test_certs.c certs.c certs.h
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -o $@ tests/test_certs.c certs.c
 
+# the web setup page's certificate: renewal times and what the screens say (issue #112)
+$(O)/test_webcert: tests/test_webcert.c webcert.c webcert.h certs.c certs.h
+	@mkdir -p $(O)
+	$(CC) $(CFLAGS) -o $@ tests/test_webcert.c webcert.c certs.c
+
 # failure reasons and account names on their own (shell/names.c)
 $(O)/test_names: tests/test_names.c names.c names.h
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -o $@ tests/test_names.c names.c
 
-check: all $(O)/apps $(O)/extra $(O)/feeds $(O)/test_dialplan $(O)/test_certs $(O)/test_names
+check: all $(O)/apps $(O)/extra $(O)/feeds $(O)/test_dialplan $(O)/test_certs $(O)/test_webcert $(O)/test_names
 	$(O)/test_dialplan
 	$(O)/test_certs
+	$(O)/test_webcert
 	$(O)/test_names
 	@mkdir -p $(O)/shots
 	cd $(O) && for t in ../tests/*.script; do echo "== $$t"; rm -rf simdata; \

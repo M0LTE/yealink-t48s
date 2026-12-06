@@ -47,7 +47,7 @@ static const char *const other_files[] = {"network", "system", "screen", "access
 #define NPHONE ((int)(sizeof phone_files / sizeof phone_files[0]))
 #define NOTHER ((int)(sizeof other_files / sizeof other_files[0]))
 
-static struct sig s_phone[NPHONE], s_other[NOTHER], s_contacts, s_history, s_apps[8], s_appconf, s_web;
+static struct sig s_phone[NPHONE], s_other[NOTHER], s_contacts, s_history, s_apps[8], s_appconf, s_web, s_https[2];
 static char appconf_of[64];
 static int started, contacts_late, apps_late;
 static long long next_look;
@@ -58,6 +58,7 @@ static struct {
     char url[80], from[48], code[12];
     int paired;
     long until;
+    int acme;                   /* the ACME client is asking for a certificate (docs/web.md#https) */
 } web;
 static char dismissed[12];      /* a code the owner has refused: not shown again */
 
@@ -77,12 +78,14 @@ static void web_read(void)
         else if (!strncmp(line, "pair_code=", 10)) snprintf(web.code, sizeof web.code, "%s", line + 10);
         else if (!strncmp(line, "pair_until=", 11)) web.until = atol(line + 11);
         else if (!strncmp(line, "pair_from=", 10)) snprintf(web.from, sizeof web.from, "%s", line + 10);
+        else if (!strcmp(line, "acme=requesting")) web.acme = 1;
     }
     fclose(f);
 }
 
 const char *watch_web_url(void) { return web.url; }
 int watch_web_paired(void) { return web.paired; }
+int watch_web_acme(void) { return web.acme; }
 
 /* is there a code to show right now */
 static int pairing(void)
@@ -189,6 +192,13 @@ void watch_tick(long long now)
     if (opt.web) {
         snprintf(path, sizeof path, "%s/status", opt.web);
         if (sig_changed(&s_web, path)) { web_read(); any = 1; }
+    }
+    /* the web page's certificate: from the CA, uploaded, or removed */
+    if (opt.https) {
+        snprintf(path, sizeof path, "%s/chain.pem", opt.https);
+        any |= sig_changed(&s_https[0], path);
+        snprintf(path, sizeof path, "%s/state", opt.https);
+        any |= sig_changed(&s_https[1], path);
     }
     /* a code runs out by the clock, not by a change to the file */
     int is_pairing = pairing();
