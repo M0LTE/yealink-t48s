@@ -45,34 +45,38 @@ A T46S on `stable` gets updates only from releases that carry `T46S-kernel.uimg`
 
 ## The release key
 
-CI signs every `SHA256SUMS` it publishes with an ML-DSA-65 key (issue [#108](https://github.com/M0LTE/yealink-t48s/issues/108)): the testing channel's, a release's (which lists the sticks and the source archive too), and each stick's `install/SHA256SUMS`. The signature goes beside it as `SHA256SUMS.sig`. Phones check it once their image carries the public key ([install.md](install.md#updates-and-fallback)). The private key lives in the Actions secret `RELEASE_SIGNING_KEY`, which only builds of `main` and `v*` tags read. Anyone who can push to the repository can change the workflow to read it, so write access is signing access.
+CI signs every `SHA256SUMS` it publishes with an ML-DSA-65 key (issue [#108](https://github.com/M0LTE/yealink-t48s/issues/108)): the testing channel's, a release's (which lists the sticks and the source archive too), and each stick's `install/SHA256SUMS`, with a different context string for a stick. The signature goes beside it as `SHA256SUMS.sig`. Phones check it once their image carries the public key ([install.md](install.md#updates-and-fallback)).
+
+The private key lives in the secret `RELEASE_SIGNING_KEY` of the GitHub environment `release`, which only the workflow's `sign` job uses, and only for builds of `main` and `v*` tags. Anyone who can push to `main` or a `v*` tag, or change those rules, can sign. CI signs only when the image carries a key: no signed release exists whose image checks nothing, which a phone could otherwise be sent back to.
 
 ### Making it
 
-On a machine with OpenSSL 3.5 or later, in this repository:
+Once, before any of the rest. The `sign` job names the environment, and GitHub makes an empty one on its first run if it does not exist; it has no rules until you add them.
+
+1. **Environment.** Settings, Environments, `release` (New environment if it is not there). Deployment branches and tags: Selected branches and tags; add the branch `main` and the tag `v*`.
+2. **Tags.** Settings, Rules, Rulesets, New tag ruleset: target `v*`; restrict creations, updates and deletions; bypass for Repository admin. Only you can then make a release.
+
+Then, on a machine with OpenSSL 3.5 or later, in this repository:
 
 ```
 openssl genpkey -algorithm ML-DSA-65 -out key.pem
-gh secret set RELEASE_SIGNING_KEY < key.pem
 openssl pkey -in key.pem -pubout >> buildroot/board/t48s/rootfs-overlay/etc/t48-release-keys.pem
+gh secret set RELEASE_SIGNING_KEY --env release < key.pem
 shred -u key.pem
 ```
 
-Keep an offline copy of `key.pem` before the `shred` if you want one; without it a lost secret means a new key (below). Edit the comment at the top of `t48-release-keys.pem` so it no longer says placeholder, and commit it. `tools/t48-sign -k key.pem FILE` signs by hand, as CI does.
+Keep an offline copy of `key.pem` before the `shred` if you want one; without it a lost secret means a new key (below). Edit the comment at the top of `t48-release-keys.pem` so it no longer says placeholder. `tools/t48-sign -k key.pem channel FILE` signs by hand, as CI does.
 
 ### Turning it on
 
-The order keeps every phone able to update:
+1. Push the public key to `main`, in the same push as setting the secret or after it. Each build of `main` signs (the `sign` job's log lists each file as verifies) and the phones that install it check every release after it. A build with the key and no secret yet passes and publishes nothing: run `gh workflow run build.yml --ref main` once the secret is set.
+2. Prove it on a phone on `testing`, then make a stable release as usual. Phones on `stable` start checking from that release.
 
-1. Set the secret. The next build of `main` signs (the run's log says `sign: yes`) and `system-latest` gains `SHA256SUMS.sig`. No phone checks it yet; phones from before #108 never look at it.
-2. Commit the public key. That build checks its own signatures against the key before publishing. Phones that install it check every release after it.
-3. Prove it on a phone on `testing`, then make a stable release as usual. Phones on `stable` start checking from that release.
-
-Steps 1 and 2 the other way round are safe too: once the image carries a key, CI publishes nothing unsigned, so no phone is offered a release it would refuse. The same holds later: with the secret gone, or holding a key the image does not have, the build passes, publishes nothing, and says why in a warning.
+Never set the secret before the key is on `main` hoping to sign early: CI ignores it until then. With the secret gone, or holding a key the image does not have, the build passes, publishes nothing, and says why in a warning, so no phone is offered a release it would refuse.
 
 ### Changing keys
 
-1. Make a new key. Add its public half to `t48-release-keys.pem` (two blocks), and set the secret to both private keys: `cat old.pem new.pem | gh secret set RELEASE_SIGNING_KEY`. Every release now carries two signatures, and a phone takes one made by any key it holds.
+1. Make a new key. Add its public half to `t48-release-keys.pem` (two blocks), and set the secret to both private keys: `cat old.pem new.pem | gh secret set RELEASE_SIGNING_KEY --env release`. Every release now carries two signatures, and a phone takes one made by any key it holds.
 2. After a stable release with both keys has been out long enough for phones to have it, remove the old public key and set the secret to the new key alone.
 
 A phone that skipped every release with both keys then refuses updates and needs a USB stick. A leaked key is trusted by every phone that holds it until it installs an image without it: change keys at once and release.
@@ -80,9 +84,11 @@ A phone that skipped every release with both keys then refuses updates and needs
 ### Checking a release by hand
 
 ```
-openssl pkeyutl -verify -pubin -inkey t48-release-keys.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+openssl pkeyutl -verify -pubin -inkey t48-release-keys.pem -rawin -pkeyopt 'context-string:t48 channel v1' -in SHA256SUMS -sigfile SHA256SUMS.sig
 sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+A stick's `install/SHA256SUMS.sig` is the same with `t48 stick v1`.
 
 OpenSSL reads the first key in the file. While keys change the `.sig` holds two signatures of 3309 bytes each: `head -c 3309` is the old key's, `tail -c 3309` the new one's.
 

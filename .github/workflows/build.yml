@@ -24,12 +24,10 @@
 # carries it too.
 # No SSH keys go into anything built here, so what it builds starts with SSH off
 # (docs/access.md).
-# Builds of main and v* tags sign each SHA256SUMS with the release key from the
-# secret RELEASE_SIGNING_KEY (tools/t48-sign, issue #108): SHA256SUMS.sig beside
-# it, and install/SHA256SUMS.sig in each stick. An image that carries a release
-# public key (etc/t48-release-keys.pem) refuses unsigned releases, so once one
-# does, nothing is published unless its signatures verify against that file:
-# the build still passes and says why (docs/releasing.md, "The release key").
+# Jobs: check; build; sign (main and v* tags, the release key, issue #108); then
+# publish, which makes the rolling pre-releases and the release from what sign
+# passed on. Once the image carries a release public key, nothing is published
+# unless it is signed and verifies against that key (docs/releasing.md).
 # A separate quick job, check, runs the shell's and the web setup page's tests.
 name: build
 
@@ -119,6 +117,9 @@ jobs:
           *) v=$(date -u +%Y%m%d)-$(echo "$GITHUB_SHA" | cut -c1-7) ;;
           esac
           echo "T48_VERSION=$v" >> "$GITHUB_ENV"
+          # when it was built: in /etc/t48-release and the channel's VERSION, so a
+          # phone refuses a signed release older than the one it runs (#108)
+          echo "T48_TIME=$(date -u +%s)" >> "$GITHUB_ENV"
           echo "version: $v"
 
       - name: Root filesystem
@@ -205,41 +206,6 @@ jobs:
           for f in T48S.bin T46S.bin; do n=$(stat -c %s "$RUNNER_TEMP/k6/$f"); echo "$f: $n of 4194304"; [ "$n" -le 4194304 ] || { echo "$f is over U-Boot's 4 MB"; exit 1; }; done
           ls k6-src/linux-*.tar.xz >/dev/null 2>&1 || cp "$RUNNER_TEMP"/k6/linux-*.tar.xz k6-src/
 
-      # The release key (issue #108). Signed: the secret is set and this is main
-      # or a v* tag; never a run on another branch. Publish: always while the image
-      # carries no key, as before; once it does, only what is signed and verifies
-      # against the image's own keys, so that no phone is offered a release it
-      # would refuse. Signing runs in the kernel's Debian 13 container: OpenSSL 3.5.
-      - name: Release signing, what this build can do
-        env:
-          HAVE_KEY: ${{ secrets.RELEASE_SIGNING_KEY != '' }}
-        run: |
-          M=native/third_party/mldsa-native
-          cc -O2 -I$M -DMLD_CONFIG_PARAMETER_SET=65 -DMLD_CONFIG_NAMESPACE_PREFIX=t48_mldsa -DMLD_CONFIG_NO_KEYPAIR_API \
-            -DMLD_CONFIG_NO_SIGN_API -DMLD_CONFIG_NO_RANDOMIZED_API -o "$RUNNER_TEMP/t48-verify" native/t48-verify.c $M/src/*.c $M/src/fips202/*.c
-          keys=buildroot/board/t48s/rootfs-overlay/etc/t48-release-keys.pem
-          sign=no; publish=yes
-          case "$GITHUB_REF" in refs/heads/main|refs/tags/v*) [ "$HAVE_KEY" != true ] || sign=yes ;; esac
-          if grep -q '^-----BEGIN PUBLIC KEY-----' "$keys"; then
-            # the keys must read, or the image could never check anything
-            echo > "$RUNNER_TEMP/empty"; head -c 3309 /dev/zero > "$RUNNER_TEMP/zero.sig"
-            set +e; "$RUNNER_TEMP/t48-verify" "$keys" "$RUNNER_TEMP/zero.sig" "$RUNNER_TEMP/empty"; rc=$?; set -e
-            [ $rc = 1 ] || { echo "::error::$keys holds a key that is not an ML-DSA-65 public key"; exit 1; }
-            [ $sign = yes ] || { publish=no; echo "::warning::Not published: this image carries a release key and the build is not signed (secret RELEASE_SIGNING_KEY unset, or not main or a v* tag)"; }
-          fi
-          echo "T48_KEYS=$keys" >> "$GITHUB_ENV"
-          echo "T48_SIGN=$sign" >> "$GITHUB_ENV"
-          echo "T48_PUBLISH=$publish" >> "$GITHUB_ENV"
-          echo "sign: $sign, publish: $publish"
-
-      - name: Sign the sticks' install files
-        if: env.T48_SIGN == 'yes'
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          docker run --rm -u "$(id -u):$(id -g)" -e RELEASE_SIGNING_KEY -v "$PWD:/src:ro" -v "$RUNNER_TEMP:/t" t48s-kbuild6:trixie \
-            sh /src/tools/t48-sign /t/t48s-stick/install/SHA256SUMS /t/t46s-stick/install/SHA256SUMS
-
       # The source that goes with the binaries (NOTICE.md, "Source for the binaries"):
       # Buildroot's legal-info (the source archive, patches, licence text and
       # manifest of every package in the image and in the SDK's toolchain), the
@@ -269,10 +235,10 @@ jobs:
         run: |
           mkdir out
           cp "$RUNNER_TEMP/k6/Image-kexec" "$RUNNER_TEMP/k/Image-kexec-linux3.6" "$RUNNER_TEMP/k6/T48S-kernel.uimg" "$RUNNER_TEMP/k6/T46S-kernel.uimg" out/
-          echo "$T48_VERSION" > out/VERSION
+          printf '%s\ntime=%s\n' "$T48_VERSION" "$T48_TIME" > out/VERSION
           tar -C "$RUNNER_TEMP" -czf out/t48s-live.tar.gz t48s-live
           tar -C "$RUNNER_TEMP" -czf out/t46s-live.tar.gz t46s-live
-          # the sticks were signed above, if at all
+          # the sticks' install/SHA256SUMS.sig goes in later, in the sign job
           (cd "$RUNNER_TEMP/t48s-stick" && zip -q -r "$OLDPWD/out/t48s-stick.zip" T48S.rom T48S.bin T48S.rfs README.txt install)
           (cd "$RUNNER_TEMP/t46s-stick" && zip -q -r "$OLDPWD/out/t46s-stick.zip" T46S.rom T46S.bin T46S.rfs README.txt install)
           cp "$RUNNER_TEMP/br/output/images/rootfs.cpio" "$RUNNER_TEMP/br/output/images/system.img" out/
@@ -286,34 +252,112 @@ jobs:
           (cd latest && sha256sum VERSION system.img T48S-kernel.uimg T46S-kernel.uimg > SHA256SUMS)
           ls -l out
 
-      # out/SHA256SUMS covers every file of a release, the sticks and the source
-      # archive too; latest/SHA256SUMS is the testing channel's
-      - name: Sign the release checksums
-        if: env.T48_SIGN == 'yes'
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          docker run --rm -u "$(id -u):$(id -g)" -e RELEASE_SIGNING_KEY -v "$PWD:/src:ro" -v "$PWD:/w" t48s-kbuild6:trixie \
-            sh /src/tools/t48-sign /w/out/SHA256SUMS /w/latest/SHA256SUMS
-
-      # what the phone will do with them: a secret that is not one of the image's
-      # keys publishes nothing
-      - name: Check the signatures against the image's keys
-        if: env.T48_SIGN == 'yes'
-        run: |
-          grep -q '^-----BEGIN PUBLIC KEY-----' "$T48_KEYS" || { echo "signed; this image carries no key, so nothing to check against"; exit 0; }
-          for f in out/SHA256SUMS latest/SHA256SUMS "$RUNNER_TEMP/t48s-stick/install/SHA256SUMS" "$RUNNER_TEMP/t46s-stick/install/SHA256SUMS"; do
-            if "$RUNNER_TEMP/t48-verify" "$T48_KEYS" "$f.sig" "$f"; then echo "$f: verifies"; else
-              echo "T48_PUBLISH=no" >> "$GITHUB_ENV"
-              echo "::warning::Not published: $f.sig does not verify against $T48_KEYS. RELEASE_SIGNING_KEY is not one of the image's keys"
-            fi
-          done
-
+      # unsigned: a run on another branch stops here, its files for trying by hand
       - uses: actions/upload-artifact@v4
         with:
           name: t48s-${{ github.sha }}
-          path: out/
+          path: |
+            out/
+            latest/
           retention-days: 30
+
+  # The release key (issue #108, docs/releasing.md "The release key"). Builds of
+  # main and v* tags only, in the environment "release", which alone holds the
+  # secret RELEASE_SIGNING_KEY and lets only main and v* tags deploy to it.
+  # - The image carries no key (t48-verify -k): nothing is signed, even with the
+  #   secret set, so that no signed release exists whose image checks nothing.
+  #   Published unsigned, as before #108.
+  # - It carries a key: each stick's install/SHA256SUMS is signed and put in its
+  #   zip, out/SHA256SUMS made again and signed with latest/SHA256SUMS, and every
+  #   signature checked against the image's own keys. No secret, or one that is
+  #   not among the image's keys: the job passes, says why, and nothing is
+  #   published, so no phone is offered a release it would refuse.
+  # Debian 13 for OpenSSL 3.5, which has ML-DSA.
+  sign:
+    needs: build
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    container: debian:trixie
+    outputs:
+      publish: ${{ steps.sign.outputs.publish }}
+      artifact: ${{ steps.sign.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssl gcc libc6-dev zip unzip >/dev/null
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: t48s-${{ github.sha }}
+
+      - name: Sign
+        id: sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          M=native/third_party/mldsa-native
+          gcc -O2 -I$M -DMLD_CONFIG_PARAMETER_SET=65 -DMLD_CONFIG_NAMESPACE_PREFIX=t48_mldsa -DMLD_CONFIG_NO_KEYPAIR_API \
+            -DMLD_CONFIG_NO_SIGN_API -DMLD_CONFIG_NO_RANDOMIZED_API -o /usr/local/bin/t48-verify native/t48-verify.c $M/src/*.c $M/src/fips202/*.c
+          keys=buildroot/board/t48s/rootfs-overlay/etc/t48-release-keys.pem
+          out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+          set +e; t48-verify -k "$keys"; k=$?; set -e
+          case $k in
+          0) ;;
+          1) echo "no release key in this image: published unsigned"
+             out publish=yes; out "artifact=t48s-$GITHUB_SHA"; exit 0 ;;
+          *) echo "::error::$keys holds a key that is not an ML-DSA-65 public key"; exit 1 ;;
+          esac
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::warning::Not published: this image carries a release key and RELEASE_SIGNING_KEY is not set in the environment release"
+            out publish=no; exit 0
+          fi
+          for m in t48s t46s; do
+            mkdir -p "st/$m/install"
+            unzip -p "out/$m-stick.zip" install/SHA256SUMS > "st/$m/install/SHA256SUMS"
+            sh tools/t48-sign stick "st/$m/install/SHA256SUMS"
+            (cd "st/$m" && zip -q "$OLDPWD/out/$m-stick.zip" install/SHA256SUMS.sig)
+          done
+          # the sticks changed
+          (cd out && rm SHA256SUMS && sha256sum * > SHA256SUMS)
+          sh tools/t48-sign channel out/SHA256SUMS latest/SHA256SUMS
+          ok=yes
+          for f in out/SHA256SUMS:channel latest/SHA256SUMS:channel st/t48s/install/SHA256SUMS:stick st/t46s/install/SHA256SUMS:stick; do
+            if t48-verify "$keys" "${f#*:}" "${f%:*}.sig" "${f%:*}"; then echo "${f%:*}: verifies"; else
+              ok=no; echo "::warning::Not published: ${f%:*}.sig does not verify against $keys. RELEASE_SIGNING_KEY is not one of the image's keys"
+            fi
+          done
+          out "publish=$ok"; out "artifact=t48s-$GITHUB_SHA-signed"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.artifact == format('t48s-{0}-signed', github.sha) && steps.sign.outputs.publish == 'yes'
+        with:
+          name: t48s-${{ github.sha }}-signed
+          path: |
+            out/
+            latest/
+          retention-days: 30
+
+  # Publishing: the rolling pre-releases and the release, from what the sign job
+  # passed on. Nothing when it said no, or did not run.
+  publish:
+    needs: sign
+    if: needs.sign.outputs.publish == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.sign.outputs.artifact }}
+
+      - name: Version
+        run: echo "T48_VERSION=$(head -n 1 out/VERSION)" >> "$GITHUB_ENV"
 
       - name: SDK as the rolling pre-release sdk-latest
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
@@ -338,7 +382,7 @@ jobs:
       # apps can use what testing phones have before sdk-latest catches up.
       # Phones from before #108 read SHA256SUMS alone and never fetch the .sig.
       - name: System image and kernel as the rolling pre-release system-latest
-        if: github.ref == 'refs/heads/main' && env.T48_PUBLISH == 'yes'
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -368,7 +412,7 @@ jobs:
       # The T46S owner's stick from the newest build of main (docs/models.md), until
       # a v* release carries it
       - name: "T46S stick as the rolling pre-release t46s-latest"
-        if: github.ref == 'refs/heads/main' && env.T48_PUBLISH == 'yes'
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -386,7 +430,7 @@ jobs:
           for a in t46s-live.zip t46s-live.zip.sha256; do gh release delete-asset t46s-latest "$a" -y 2>/dev/null || true; done
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v') && env.T48_PUBLISH == 'yes'
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

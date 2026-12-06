@@ -5,8 +5,10 @@
  *
  *   test-mldsa keygen PUB SECRET   PUB as PEM, as "openssl pkey -pubout" writes
  *                                  it; SECRET as the raw secret key
- *   test-mldsa sign SECRET FILE    a raw signature of FILE on standard output,
- *                                  as "openssl pkeyutl -sign -rawin" writes it
+ *   test-mldsa sign SECRET KIND FILE
+ *                                  a raw signature of FILE on standard output,
+ *                                  as tools/t48-sign makes it: KIND channel or
+ *                                  stick picks the context, as in t48-verify
  *
  * Built from the same mldsa-native code as native/t48-verify.c, with key
  * generation and signing left in. */
@@ -77,14 +79,16 @@ int main(int argc, char **argv)
         fwrite(sk, 1, sizeof sk, s);
         return fclose(p) | fclose(s) ? 2 : 0;
     }
-    if (argc == 4 && !strcmp(argv[1], "sign")) {
+    if (argc == 5 && !strcmp(argv[1], "sign")) {
         unsigned char sig[SIG_BYTES];
         size_t nsk, nm;
-        unsigned char *sk = slurp(argv[2], &nsk), *m = slurp(argv[3], &nm);
-        if (nsk != SK_BYTES || t48_mldsa_signature(sig, m, nm, NULL, 0, sk)) return 1;
+        const char *ctx = !strcmp(argv[3], "channel") ? "t48 channel v1" : !strcmp(argv[3], "stick") ? "t48 stick v1" : NULL;
+        unsigned char *sk = slurp(argv[2], &nsk), *m = slurp(argv[4], &nm);
+        if (!ctx || nsk != SK_BYTES ||
+            t48_mldsa_signature(sig, m, nm, (const unsigned char *)ctx, strlen(ctx), sk)) return 1;
         fwrite(sig, 1, sizeof sig, stdout);
         return 0;
     }
-    fprintf(stderr, "usage: test-mldsa keygen PUB SECRET | sign SECRET FILE\n");
+    fprintf(stderr, "usage: test-mldsa keygen PUB SECRET | sign SECRET channel|stick FILE\n");
     return 2;
 }

@@ -4,11 +4,13 @@
 # #108, docs/releasing.md). CI runs it on every build of main and every v* tag;
 # it runs the same on any machine with OpenSSL 3.5 or later.
 #
-#   t48-sign [-k KEYFILE] FILE...
+#   t48-sign [-k KEYFILE] channel|stick FILE...
 #
 # Writes FILE.sig beside each FILE: one raw ML-DSA-65 signature per private
-# key, end to end (pure ML-DSA, empty context), as native/t48-verify reads
-# them. The keys are PEM ("openssl genpkey -algorithm ML-DSA-65"), one, or two
+# key, end to end, as native/t48-verify reads them. The kind of file picks the
+# context string, so that one kind's signature is no signature for the other:
+# "t48 channel v1" for a channel's SHA256SUMS, "t48 stick v1" for a stick's
+# install/SHA256SUMS. The keys are PEM ("openssl genpkey -algorithm ML-DSA-65"), one, or two
 # while keys change, from KEYFILE or else from RELEASE_SIGNING_KEY, which CI
 # fills from the secret of that name. Each signature is checked before it is
 # written.
@@ -16,8 +18,14 @@ set -eu
 umask 077
 die() { echo "t48-sign: $*" >&2; exit 1; }
 KEYFILE=
-if [ "${1:-}" = -k ]; then [ $# -ge 2 ] || die "usage: t48-sign [-k KEYFILE] FILE..."; KEYFILE=$2; shift 2; fi
-[ $# -gt 0 ] || die "usage: t48-sign [-k KEYFILE] FILE..."
+if [ "${1:-}" = -k ]; then [ $# -ge 2 ] || die "usage: t48-sign [-k KEYFILE] channel|stick FILE..."; KEYFILE=$2; shift 2; fi
+case "${1:-}" in
+channel) CTX="t48 channel v1" ;;
+stick) CTX="t48 stick v1" ;;
+*) die "usage: t48-sign [-k KEYFILE] channel|stick FILE..." ;;
+esac
+shift
+[ $# -gt 0 ] || die "usage: t48-sign [-k KEYFILE] channel|stick FILE..."
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 if [ -n "$KEYFILE" ]; then
@@ -43,9 +51,9 @@ while [ "$1" != -- ]; do
     [ -f "$f" ] || die "no such file: $f"
     : > "$T/sig"
     for k in "$T"/key*.pem; do
-        openssl pkeyutl -sign -inkey "$k" -rawin -in "$f" -out "$T/one" || die "signing $f failed"
+        openssl pkeyutl -sign -inkey "$k" -rawin -pkeyopt "context-string:$CTX" -in "$f" -out "$T/one" || die "signing $f failed"
         [ "$(wc -c < "$T/one")" -eq 3309 ] &&
-            openssl pkeyutl -verify -pubin -inkey "$k.pub" -rawin -in "$f" -sigfile "$T/one" >/dev/null ||
+            openssl pkeyutl -verify -pubin -inkey "$k.pub" -rawin -pkeyopt "context-string:$CTX" -in "$f" -sigfile "$T/one" >/dev/null ||
             die "the signature of $f does not verify"
         cat "$T/one" >> "$T/sig"
     done

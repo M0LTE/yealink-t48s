@@ -303,18 +303,24 @@ ${CC:-cc} -O2 $MF -DMLD_CONFIG_NO_KEYPAIR_API -DMLD_CONFIG_NO_SIGN_API -DMLD_CON
 ${CC:-cc} -O2 $MF -o "$T/bin/test-mldsa" "$HERE/tools/test-mldsa.c" "$M"/src/*.c "$M"/src/fips202/*.c
 for k in key1 key2 other; do test-mldsa keygen "$T/$k.pub" "$T/$k.sk"; done
 printf '# release keys\n' | cat - "$T/key1.pub" > "$T/keys.pem"
-# a T48S again, slot b running and known good
+# a T48S again, slot b running and known good, built at time 1000
 printf 'yealink,sip-t48s\0yealink,sip-t4xs\0brcm,bcm11188\0' > "$T/dt/compatible"; echo 65 > "$T/hwid"
 cp "$T/k2.uimg" "$T/dev/mtd7"; state_write b - 0; printf 'slot=b\nnote=\n' > "$T/run/t48-slot"
 rm -rf "$T/run/t48-update"; rm -f "$T/data/phone/update-pending"
+printf 'v6\nbuilt=1970-01-01\ntime=1000\n' > "$T/release"
 $UPD channel "$URL" >/dev/null
-# as CI publishes: VERSION in the signed list too
+# as CI publishes: VERSION with the build time, and in the signed list
 mksys seven "$T/sys7.img"; mkker k7 "$T/k7.uimg"
-pubs() { # VERSION SYSTEM KERNEL
-    publish "$@"; rm -f "$T/chan/T46S-kernel.uimg" "$T/chan/SHA256SUMS.sig"
+pubs() { # VERSION TIME SYSTEM KERNEL
+    publish "$1" "$3" "$4"; rm -f "$T/chan/T46S-kernel.uimg" "$T/chan/SHA256SUMS.sig"
+    [ -z "$2" ] || printf '%s\ntime=%s\n' "$1" "$2" > "$T/chan/VERSION"
     ( cd "$T/chan" && sha256sum VERSION system.img T48S-kernel.uimg > SHA256SUMS )
 }
-sign() { : > "$T/chan/SHA256SUMS.sig"; for k in "$@"; do test-mldsa sign "$T/$k.sk" "$T/chan/SHA256SUMS" >> "$T/chan/SHA256SUMS.sig"; done; }
+# sign [KIND] KEY...: SHA256SUMS.sig, one signature per key; KIND channel unless told
+sign() {
+    kind=channel; case "$1" in channel|stick) kind=$1; shift ;; esac
+    : > "$T/chan/SHA256SUMS.sig"; for k in "$@"; do test-mldsa sign "$T/$k.sk" $kind "$T/chan/SHA256SUMS" >> "$T/chan/SHA256SUMS.sig"; done
+}
 slots() { echo "$(sum "$T/dev/ubi0_0") $(sum "$T/dev/ubi0_1") $(sum "$T/dev/mtd7")"; }
 # refused NAME MESSAGE: check, install and kernel all refuse with MESSAGE, and nothing is written
 refused() {
@@ -327,14 +333,15 @@ refused() {
 # the image as built today: the placeholder has no key, so no signature is asked for
 T48_RELEASE_KEYS=$HERE/buildroot/board/t48s/rootfs-overlay/etc/t48-release-keys.pem
 export T48_RELEASE_KEYS
-pubs v7 "$T/sys7.img" "$T/k7.uimg"
+t48-verify -k "$T48_RELEASE_KEYS" && fail "the placeholder holds a key"
+pubs v7 "" "$T/sys7.img" "$T/k7.uimg"
 $UPD check >/dev/null && [ "$(info latest)" = v7 ] && pass "the placeholder key file holds no key: an unsigned release is taken, as before #108" || fail "placeholder: $(info message)"
-# and a phone from before #108 does not look at the signature file at all
+# and an image with no key does not look at the signature file at all
 sign other
 $UPD check >/dev/null && [ "$(info latest)" = v7 ] && pass "an image with no key ignores SHA256SUMS.sig, even a bad one" || fail "no key, signature present"
 
 export T48_RELEASE_KEYS="$T/keys.pem"
-rm "$T/chan/SHA256SUMS.sig"
+pubs v7 2000 "$T/sys7.img" "$T/k7.uimg"
 refused "no signature file" "Release not signed. Try again later"
 [ "$($UPD daily now)" = "daily check: firmware refused (not signed), apps up to date" ] && pass "the daily check says so in its line" || fail "daily unsigned: $($UPD daily now)"
 sign other
@@ -344,26 +351,65 @@ refused "a signature with one byte changed" "Bad release signature. Try again la
 sign key1; head -c 3000 "$T/chan/SHA256SUMS.sig" > "$T/cut"; mv "$T/cut" "$T/chan/SHA256SUMS.sig"
 refused "a signature cut short" "Bad release signature. Try again later"
 [ "$($UPD daily now)" = "daily check: firmware refused (bad signature), apps up to date" ] && pass "the daily check says so in its line" || fail "daily bad: $($UPD daily now)"
+sign stick key1
+refused "a stick's signature (its own context) in a channel's place" "Bad release signature. Try again later"
 # the attack itself: a good signature, then another image and its sum in SHA256SUMS
 sign key1; mksys evil "$T/evil.img"; cp "$T/evil.img" "$T/chan/system.img"
 sed -i "s/^[0-9a-f]*  system.img\$/$(sum "$T/evil.img")  system.img/" "$T/chan/SHA256SUMS"
 refused "SHA256SUMS changed after signing" "Bad release signature. Try again later"
-pubs v7 "$T/sys7.img" "$T/k7.uimg"; sign key1; echo v99 > "$T/chan/VERSION"
+pubs v7 2000 "$T/sys7.img" "$T/k7.uimg"; sign key1; printf 'v99\ntime=2000\n' > "$T/chan/VERSION"
 refused "VERSION changed after signing" "Checksum mismatch"
-echo v7 > "$T/chan/VERSION"
+pubs v7 2000 "$T/sys7.img" "$T/k7.uimg"; ( cd "$T/chan" && sha256sum system.img T48S-kernel.uimg > SHA256SUMS ); sign key1
+refused "a signed list without VERSION in it (as a stick's is)" "Checksum mismatch"
+# far too long a list: curl stops at 64 KB; t48-verify calls a longer file bad, not a broken key
+pubs v7 2000 "$T/sys7.img" "$T/k7.uimg"; head -c 70000 /dev/zero | tr '\0' a >> "$T/chan/SHA256SUMS"; sign key1
+refused "a SHA256SUMS over 64 KB" "No release found"
+rc=0; t48-verify "$T/keys.pem" channel "$T/chan/SHA256SUMS.sig" "$T/chan/SHA256SUMS" || rc=$?
+[ $rc = 1 ] && pass "and t48-verify calls it bad (1), not a key that does not read (2)" || fail "oversized: t48-verify $rc"
+pubs v7 2000 "$T/sys7.img" "$T/k7.uimg"; sign key1
 cp "$T/keys.pem" "$T/keys.keep"; sed -i '3s/./!/' "$T/keys.pem"
 refused "a key in the image that does not read" "Release key unreadable. Install from a USB stick"
-cp "$T/keys.keep" "$T/keys.pem"
+# one rule for a key: a block that is indented still counts, and is checked
+sed 's/^/  /' "$T/keys.keep" > "$T/keys.pem"
+t48-verify -k "$T/keys.pem" && rm "$T/chan/SHA256SUMS.sig" && refused "an indented key block still counts as a key" "Release not signed. Try again later" || fail "indented key"
+cp "$T/keys.keep" "$T/keys.pem"; sign key1
+# and a channel's signature is no stick's
+t48-verify "$T/keys.pem" stick "$T/chan/SHA256SUMS.sig" "$T/chan/SHA256SUMS" && fail "a channel signature passed as a stick's"
+pass "a channel's signature is refused in a stick's place"
 
-# a good signature: check, install and kernel go ahead
+# older than the running release: refused on any channel
+pubs v5 999 "$T/sys7.img" "$T/k7.uimg"; sign key1
+refused "a release built before the running one" "Older than the running release"
+[ "$($UPD daily now)" = "daily check: firmware refused (older than running), apps up to date" ] && pass "the daily check says so in its line" || fail "daily older: $($UPD daily now)"
+pubs v7 "" "$T/sys7.img" "$T/k7.uimg"; sign key1
+refused "a signed VERSION with no time" "Release not dated. Try again later"
+# a channel change does not get round it: testing at 3000, stable at 1500, running 2500
+mksys tst "$T/systst.img"; mksys stb "$T/sysstb.img"
+pubs 20261210-aaaaaaa 3000 "$T/systst.img" "$T/k7.uimg"; sign key1; rm -rf "$T/gh/download/system-latest"; mkdir -p "$T/gh/download/system-latest"; cp "$T/chan/"* "$T/gh/download/system-latest/"
+pubs v0.3.0 1500 "$T/sysstb.img" "$T/k7.uimg"; sign key1; rm -rf "$T/gh/latest/download"; mkdir -p "$T/gh/latest/download"; cp "$T/chan/"* "$T/gh/latest/download/"
+printf '20261209-bbbbbbb\ntime=2500\n' > "$T/release"
+$UPD channel testing >/dev/null
+$UPD check >/dev/null && [ "$(info latest)" = 20261210-aaaaaaa ] && pass "testing, built after the running one: taken" || fail "testing newer: $(info message)"
+$UPD channel stable >/dev/null
+refused "stable after testing, its release built before the running one" "Older than the running release"
+printf 'v0.3.0\ntime=1500\n' > "$T/release"
+$UPD check >/dev/null && [ "$(info update)" = yes ] && pass "the same release built at the same time as the running one is no older" || fail "same time: $(info message)"
+printf 'v6\nbuilt=1970-01-01\ntime=1000\n' > "$T/release"
+$UPD channel "$URL" >/dev/null
+
+# a good signature: check, install and kernel go ahead, from a folder of their own
+pubs v7 2000 "$T/sys7.img" "$T/k7.uimg"; sign key1
+mksys planted "$T/tmp/t48-update.img"; cp "$T/tmp/t48-update.img" "$T/planted"; ln -sf "$T/evil.img" "$T/tmp/t48-update.kernel"
 $UPD check >/dev/null && [ "$(info latest)" = v7 ] && [ "$(info update)" = yes ] && pass "signed with the image's key: check finds v7" || fail "good signature: $(info message)"
 $UPD install >/dev/null && cmp -s "$T/dev/ubi0_0" "$T/sys7.img" && pass "and install writes it" || fail "install signed"
 $UPD kernel >/dev/null && cmp -s "$T/dev/mtd7" "$T/k7.uimg" && pass "and kernel writes its kernel" || fail "kernel signed"
+cmp -s "$T/tmp/t48-update.img" "$T/planted" && [ -L "$T/tmp/t48-update.kernel" ] && [ -z "$(find "$T/tmp" -mindepth 1 -type d)" ] &&
+    pass "downloads go to a fresh private folder, removed after: files planted under the old names are neither used nor touched" || fail "download folder"
 state_write b - 0; printf 'slot=b\nnote=\n' > "$T/run/t48-slot"; rm -rf "$T/run/t48-update"; rm -f "$T/data/phone/update-pending"
 
 # changing keys: an image with both; releases signed with the new one, or both
 cat "$T/key1.pub" "$T/key2.pub" > "$T/keys.pem"
-mksys eight "$T/sys8.img"; pubs v8 "$T/sys8.img" "$T/k7.uimg"; sign key2
+mksys eight "$T/sys8.img"; pubs v8 3000 "$T/sys8.img" "$T/k7.uimg"; sign key2
 $UPD check >/dev/null && [ "$(info latest)" = v8 ] && pass "an image with two keys takes a release signed with the second" || fail "second key: $(info message)"
 cp "$T/key1.pub" "$T/keys.pem"
 refused "an image with the old key alone, a release signed with the new one" "Bad release signature. Try again later"
@@ -374,13 +420,16 @@ $UPD check >/dev/null && [ "$(info latest)" = v8 ] && pass "a release signed wit
 if openssl genpkey -algorithm ML-DSA-65 -out "$T/ossl1.pem" 2>/dev/null; then
     openssl genpkey -algorithm ML-DSA-65 -out "$T/ossl2.pem"
     openssl pkey -in "$T/ossl1.pem" -pubout -out "$T/ossl1.pub"; openssl pkey -in "$T/ossl2.pem" -pubout -out "$T/ossl2.pub"
-    sh "$HERE/tools/t48-sign" -k "$T/ossl1.pem" "$T/chan/SHA256SUMS" >/dev/null
+    sh "$HERE/tools/t48-sign" -k "$T/ossl1.pem" channel "$T/chan/SHA256SUMS" >/dev/null
     cp "$T/ossl1.pub" "$T/keys.pem"
-    $UPD check >/dev/null && pass "t48-sign with an OpenSSL key: the phone's check takes it" || fail "t48-sign: $(info message)"
-    RELEASE_SIGNING_KEY=$(cat "$T/ossl1.pem" "$T/ossl2.pem") sh "$HERE/tools/t48-sign" "$T/chan/SHA256SUMS" >/dev/null
+    $UPD check >/dev/null && pass "t48-sign channel with an OpenSSL key: the phone's check takes it" || fail "t48-sign: $(info message)"
+    sh "$HERE/tools/t48-sign" -k "$T/ossl1.pem" stick "$T/chan/SHA256SUMS" >/dev/null
+    t48-verify "$T/keys.pem" stick "$T/chan/SHA256SUMS.sig" "$T/chan/SHA256SUMS" && ! $UPD check 2>/dev/null &&
+        pass "t48-sign stick: verifies as a stick's, refused as a channel's" || fail "t48-sign stick"
+    RELEASE_SIGNING_KEY=$(cat "$T/ossl1.pem" "$T/ossl2.pem") sh "$HERE/tools/t48-sign" channel "$T/chan/SHA256SUMS" >/dev/null
     [ "$(wc -c < "$T/chan/SHA256SUMS.sig")" = 6618 ] && cp "$T/ossl2.pub" "$T/keys.pem" && $UPD check >/dev/null &&
         pass "t48-sign with two keys in RELEASE_SIGNING_KEY, as CI does while keys change: both signatures, either verifies" || fail "t48-sign two keys"
-    if RELEASE_SIGNING_KEY= sh "$HERE/tools/t48-sign" "$T/chan/SHA256SUMS" 2>/dev/null || sh "$HERE/tools/t48-sign" -k "$T/key1.pub" "$T/chan/SHA256SUMS" 2>/dev/null; then fail "t48-sign without a private key"; fi
+    if RELEASE_SIGNING_KEY= sh "$HERE/tools/t48-sign" channel "$T/chan/SHA256SUMS" 2>/dev/null || sh "$HERE/tools/t48-sign" -k "$T/key1.pub" channel "$T/chan/SHA256SUMS" 2>/dev/null; then fail "t48-sign without a private key"; fi
     pass "t48-sign with no key, or a public key: refused"
 else
     echo "skip t48-sign: this OpenSSL has no ML-DSA (3.5 or later)"
