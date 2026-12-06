@@ -10,6 +10,7 @@ run test ! -f simdata/access/dropbear.started
 # the host key is ECDSA P-521 (the stand-in records what it was asked for)
 run grep -q "ecdsa -t ecdsa -s 521" simdata/access/keep/host_ecdsa
 run test ! -e simdata/access/keep/host_ed25519
+run test ! -e simdata/access/keep/host_ed25519.pub
 wait 200
 touch 700 420
 expectstate settings.page root
