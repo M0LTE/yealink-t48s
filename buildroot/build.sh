@@ -37,7 +37,7 @@ grep -q 'openssl rehash' "$BR/package/ca-certificates/ca-certificates.mk" &&
     { echo "could not set OpenSSL $OSSL_VERSION in $BR/package/libopenssl" >&2; exit 1; }
 # dropbear 2026.94 rather than the release's 2026.91: later security fixes
 # (authorized_keys parsing, X11, memory use). It has the ML-KEM hybrid key
-# exchange (mlkem768x25519-sha256), on by default and offered first.
+# exchange (mlkem768x25519-sha256), on by default; OpenSSH 10 picks it.
 DB_VERSION=2026.94
 DB_SHA256=e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
 sed -i "s/^DROPBEAR_VERSION = .*/DROPBEAR_VERSION = $DB_VERSION/" "$BR/package/dropbear/dropbear.mk"

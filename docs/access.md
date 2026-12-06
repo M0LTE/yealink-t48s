@@ -15,7 +15,7 @@ Settings, Access, SSH. The phone asks first, and shows its host key's fingerprin
 
 The fingerprint is there so the first `ssh` from a computer can be checked against it. It stays on the Access page afterwards.
 
-The host key is ECDSA P-521, and the server offers the ML-KEM hybrid key exchange (`mlkem768x25519-sha256`) first, then `sntrup761x25519-sha512`, with the classical exchanges as fallback for older clients. A phone that had an Ed25519 host key gets a new one at the next start, so `ssh` warns once about a changed key; clear the old line with `ssh-keygen -R`.
+The host key is ECDSA P-521, and the server offers two post-quantum hybrid key exchanges, `sntrup761x25519-sha512` and `mlkem768x25519-sha256` (OpenSSH 10 picks the ML-KEM one), with the classical exchanges as fallback for older clients. A phone that had an Ed25519 host key gets a new one at the next start, so `ssh` warns once about a changed key; clear the old line with `ssh-keygen -R`.
 
 ## Getting your key onto the phone
 

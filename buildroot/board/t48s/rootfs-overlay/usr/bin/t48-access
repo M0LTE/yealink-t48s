@@ -44,7 +44,7 @@ prepare() {
     chmod 600 "$KEYS"
     # the host key (ECDSA P-521): kept if there is one, made if not; the old Ed25519 one is dropped
     [ -s "$HOSTKEY" ] || { rm -f "$HOSTKEY"; dropbearkey -t ecdsa -s 521 -f "$HOSTKEY" >/dev/null 2>&1; }
-    rm -f "$KEEP/host_ed25519"
+    [ -s "$HOSTKEY" ] && rm -f "$KEEP/host_ed25519"
     # a development build's own keys are always in the list
     if is_dev; then
         while IFS= read -r line; do
@@ -80,7 +80,9 @@ stop_listener() {
 start_listener() {
     # -s: no password logins, unless the door is open
     if door_open; then s=; else s=-s; fi
-    dropbear $s -r "$HOSTKEY" -P "$PIDFILE"
+    # the old Ed25519 key only if a new one could not be made
+    k=$HOSTKEY; [ -s "$k" ] || k=$KEEP/host_ed25519
+    dropbear $s -r "$k" -P "$PIDFILE"
     # it goes into the background first and writes its pid file a moment later
     n=0
     while ! running && [ $n -lt 30 ]; do sleep 0.1; n=$((n + 1)); done
