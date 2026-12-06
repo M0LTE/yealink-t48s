@@ -11,6 +11,7 @@ native/*
 !native/*.h
 !native/Makefile
 !native/build-toolchain.sh
+!native/third_party/
 !native/gen/
 native/gen/*
 !native/gen/*.h

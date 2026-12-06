@@ -22,6 +22,7 @@ Each file says which in its `SPDX-License-Identifier` line. A patch carries the 
 | speexdsp's echo canceller (Xiph.Org, Jean-Marc Valin and others), cut down, one function added | `audiod/third_party/speexdsp/` | BSD-3-Clause, `audiod/third_party/speexdsp/COPYING` |
 | B612 and B612 Mono (the Eclipse Foundation's B612 project), IBM Plex Sans and IBM Plex Mono (IBM), Figtree (Erik Kennedy): the font files, and glyph tables drawn from them in `libt48/src/fonts_*.c` | `libt48/fonts/`, `webconfig/fonts/` (the same faces as WOFF2, for the web setup page) | SIL Open Font Licence 1.1: `libt48/fonts/OFL-B612.txt`, `OFL-IBMPlex.txt`, `OFL-Figtree.txt` |
 | DejaVu Sans and DejaVu Sans Mono, as glyph tables for the boot banner | `native/gen/fonts.h` | Bitstream Vera licence, DejaVu's changes public domain: `native/gen/LICENSE-DejaVu.txt` |
+| mldsa-native's ML-DSA (the PQ Code Package authors), its portable C, for the release signature check `t48-verify` | `native/third_party/mldsa-native/` | Apache-2.0 or ISC or MIT, `native/third_party/mldsa-native/LICENSE` |
 | A patch to re for Linux 3.6 headers | `sip/patches/` | BSD-3-Clause, as re |
 | Patches to Linux 6.18 | `kernel6/patches/` | GPL-2.0, as Linux |
 

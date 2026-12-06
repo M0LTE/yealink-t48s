@@ -21,7 +21,7 @@
 # By hand:
 #   t48-update status                  which slot is running, which starts next
 #   t48-update install FILE|URL [SHA256]
-#   t48-update kernel FILE|URL SHA256
+#   t48-update kernel FILE|URL SHA256  the SHA-256 given is the check: no signature
 #   t48-update switch                  try the other slot at the next start
 # The daily check (issue 80), the runit service update-check:
 #   t48-update daily                   check the channel and the apps' feed once a
@@ -44,6 +44,8 @@
 # A channel is a folder on a web server holding these files:
 #   VERSION            one line, the release's name
 #   SHA256SUMS         sha256sum's output over the files below
+#   SHA256SUMS.sig     SHA256SUMS signed with the release key (issue #108):
+#                      one or more raw ML-DSA-65 signatures, tools/t48-sign
 #   system.img         the system image, one for every model
 #   T48S-kernel.uimg   the T48S's kernel with its first stage, as the kernel
 #                      partition holds it
@@ -51,6 +53,11 @@
 # A phone takes the kernel named for its own model (t48-model), and only one
 # whose image name says that model (kernel6/build.sh). A T46S takes nothing
 # from a channel that has no T46S kernel: such a release predates its support.
+#
+# An image with a release public key in /etc/t48-release-keys.pem checks
+# SHA256SUMS.sig with t48-verify before it believes SHA256SUMS, for every
+# channel, and refuses a release without one. An image with no key there checks
+# no signature, as images from before #108 do (docs/releasing.md).
 #
 # A slot is tried once. If the phone does not stay up for a minute on it, the
 # next start goes back to the slot that worked. The rules are in
@@ -63,6 +70,8 @@ KEEP=${T48_UPDATE_KEEP:-/data/phone}
 RELEASE=${T48_RELEASE:-/etc/t48-release}
 CA=${T48_CA:-/etc/ssl/certs/ca-certificates.crt}
 GITHUB=${T48_UPDATE_GITHUB:-https://github.com/M0LTE/yealink-t48s/releases}
+KEYS=${T48_RELEASE_KEYS:-/etc/t48-release-keys.pem}
+VERIFY=${T48_VERIFY:-t48-verify}
 W=$RUN/t48-update
 KERNEL_MAX=2621440
 # what the last check found, kept across restarts for the screen's notice; and
@@ -118,10 +127,32 @@ base() {
     *) channel | sed 's|/*$||' ;;
     esac
 }
-# fetch URL FILE [SECONDS]: 15 minutes unless told; VERSION and SHA256SUMS get a minute
+# fetch URL FILE [SECONDS]: 15 minutes unless told; VERSION and SHA256SUMS get a
+# minute. curl's status: 22 is an HTTP error such as 404
 fetch() { curl -fsL --connect-timeout 20 --max-time "${3:-900}" --cacert "$CA" -o "$2" "$1"; }
-# sum_of FILE: its line in the channel's SHA256SUMS
-sum_of() { sed -n "s/^\([0-9a-f]\{64\}\)  *\*\{0,1\}$1\$/\1/p" "$W/SHA256SUMS" | head -n 1; }
+# sum_of FILE [SUMS]: its line in the channel's SHA256SUMS
+sum_of() { sed -n "s/^\([0-9a-f]\{64\}\)  *\*\{0,1\}$1\$/\1/p" "${2:-$W/SHA256SUMS}" | head -n 1; }
+# a release key is in this image: every channel's SHA256SUMS must be signed
+signing() { grep -q '^-----BEGIN PUBLIC KEY-----' "$KEYS" 2>/dev/null; }
+# check_sig: the fetched SHA256SUMS.new against its signature, before anything
+# believes it. VERSION is in the signed list too: its name is shown and kept
+check_sig() {
+    signing || return 0
+    fetch "$1/SHA256SUMS.sig" "$W/SHA256SUMS.sig" 60
+    case $? in
+    0) ;;
+    22) CHECK_ERR="Release not signed. Try again later"; return 1 ;;
+    *) return 1 ;;
+    esac
+    "$VERIFY" "$KEYS" "$W/SHA256SUMS.sig" "$W/SHA256SUMS.new" 2>/dev/null
+    case $? in
+    0) ;;
+    1) CHECK_ERR="Bad release signature. Try again later"; return 1 ;;
+    *) CHECK_ERR="Release key unreadable. Install from a USB stick"; return 1 ;;
+    esac
+    v=$(sum_of VERSION "$W/SHA256SUMS.new")
+    [ -z "$v" ] || [ "$(sha256sum < "$W/VERSION.new" | cut -d' ' -f1)" = "$v" ] || { CHECK_ERR="Checksum mismatch"; return 1; }
+}
 
 # the kernel partition's image as a file would hold it: the size is in its header
 kernel_mtd() { sed -n 's/^mtd\([0-9]*\):.*"t48kernel"$/\1/p' "${T48_PROC:-/proc}/mtd" 2>/dev/null; }
@@ -142,7 +173,8 @@ do_check() {
     # screens, and nothing there looks busy. One that fails keeps what the last
     # check found.
     [ -n "$QUIET" ] || { state checking ""; rm -f "$LATEST"; }
-    fetch "$b/VERSION" "$W/VERSION.new" 60 && fetch "$b/SHA256SUMS" "$W/SHA256SUMS.new" 60 || { rm -f "$W"/*.new; return 1; }
+    fetch "$b/VERSION" "$W/VERSION.new" 60 && fetch "$b/SHA256SUMS" "$W/SHA256SUMS.new" 60 && check_sig "$b" ||
+        { rm -f "$W"/*.new "$W/SHA256SUMS.sig"; return 1; }
     mv "$W/VERSION.new" "$W/VERSION"; mv "$W/SHA256SUMS.new" "$W/SHA256SUMS"
     latest=$(head -n 1 "$W/VERSION" | tr -cd 'A-Za-z0-9._+-' | head -c 60)
     sys=$(sum_of system.img)
@@ -229,6 +261,9 @@ daily_check() {
         case "$e" in
         "No release for this phone") fw="no firmware release for this phone" ;;
         "Phone model not known") fw="firmware not checked (phone model not known)" ;;
+        "Release not signed"*) fw="firmware refused (not signed)" ;;
+        "Bad release signature"*|"Checksum mismatch") fw="firmware refused (bad signature)" ;;
+        "Release key unreadable"*) fw="firmware not checked (release key unreadable)" ;;
         *) fw="firmware not reached" ;;
         esac
     fi

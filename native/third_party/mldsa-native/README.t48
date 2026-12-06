@@ -1,0 +1,17 @@
+mldsa-native's ML-DSA (FIPS 204), for t48-verify, the release signature check
+(issue #108, docs/install.md).
+
+From https://github.com/pq-code-package/mldsa-native, release v2.1.0, commit
+c9999d77599a9f0f0281ad745ad59a83f177b22c (2026-11-26). Licence: Apache-2.0
+or ISC or MIT, in LICENSE; compatible with this project's AGPL-3.0-or-later.
+
+Taken: mldsa/mldsa_native.h, mldsa/mldsa_native_config.h, and the portable C
+of mldsa/src and mldsa/src/fips202. Left out: the native back ends (assembly
+for AArch64, x86_64, RV32IM and Armv8.1-M), the monolithic build files, the
+proofs, tests and examples. The phone is ARMv6, which has no back end.
+
+Built with -DMLD_CONFIG_PARAMETER_SET=65 -DMLD_CONFIG_NAMESPACE_PREFIX=t48_mldsa
+and, for the phone, with key generation, signing and randomness left out
+(native/Makefile). tools/test-mldsa.c builds it with them, for the tests.
+
+Nothing is changed: every file is byte for byte upstream's.

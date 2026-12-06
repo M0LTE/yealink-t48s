@@ -24,6 +24,12 @@
 # carries it too.
 # No SSH keys go into anything built here, so what it builds starts with SSH off
 # (docs/access.md).
+# Builds of main and v* tags sign each SHA256SUMS with the release key from the
+# secret RELEASE_SIGNING_KEY (tools/t48-sign, issue #108): SHA256SUMS.sig beside
+# it, and install/SHA256SUMS.sig in each stick. An image that carries a release
+# public key (etc/t48-release-keys.pem) refuses unsigned releases, so once one
+# does, nothing is published unless its signatures verify against that file:
+# the build still passes and says why (docs/releasing.md, "The release key").
 # A separate quick job, check, runs the shell's and the web setup page's tests.
 name: build
 
@@ -57,7 +63,7 @@ jobs:
       - name: Web setup page tests (the handlers, then with the shell)
         run: make -C webconfig check
 
-      - name: Updater tests (check, install and kernel from a channel, on files)
+      - name: Updater tests (check, install and kernel from a channel, release signatures, on files)
         run: sh tools/test-update.sh
 
       - name: USB stick tests (t48-usbmount, on folders)
@@ -199,6 +205,41 @@ jobs:
           for f in T48S.bin T46S.bin; do n=$(stat -c %s "$RUNNER_TEMP/k6/$f"); echo "$f: $n of 4194304"; [ "$n" -le 4194304 ] || { echo "$f is over U-Boot's 4 MB"; exit 1; }; done
           ls k6-src/linux-*.tar.xz >/dev/null 2>&1 || cp "$RUNNER_TEMP"/k6/linux-*.tar.xz k6-src/
 
+      # The release key (issue #108). Signed: the secret is set and this is main
+      # or a v* tag; never a run on another branch. Publish: always while the image
+      # carries no key, as before; once it does, only what is signed and verifies
+      # against the image's own keys, so that no phone is offered a release it
+      # would refuse. Signing runs in the kernel's Debian 13 container: OpenSSL 3.5.
+      - name: Release signing, what this build can do
+        env:
+          HAVE_KEY: ${{ secrets.RELEASE_SIGNING_KEY != '' }}
+        run: |
+          M=native/third_party/mldsa-native
+          cc -O2 -I$M -DMLD_CONFIG_PARAMETER_SET=65 -DMLD_CONFIG_NAMESPACE_PREFIX=t48_mldsa -DMLD_CONFIG_NO_KEYPAIR_API \
+            -DMLD_CONFIG_NO_SIGN_API -DMLD_CONFIG_NO_RANDOMIZED_API -o "$RUNNER_TEMP/t48-verify" native/t48-verify.c $M/src/*.c $M/src/fips202/*.c
+          keys=buildroot/board/t48s/rootfs-overlay/etc/t48-release-keys.pem
+          sign=no; publish=yes
+          case "$GITHUB_REF" in refs/heads/main|refs/tags/v*) [ "$HAVE_KEY" != true ] || sign=yes ;; esac
+          if grep -q '^-----BEGIN PUBLIC KEY-----' "$keys"; then
+            # the keys must read, or the image could never check anything
+            echo > "$RUNNER_TEMP/empty"; head -c 3309 /dev/zero > "$RUNNER_TEMP/zero.sig"
+            set +e; "$RUNNER_TEMP/t48-verify" "$keys" "$RUNNER_TEMP/zero.sig" "$RUNNER_TEMP/empty"; rc=$?; set -e
+            [ $rc = 1 ] || { echo "::error::$keys holds a key that is not an ML-DSA-65 public key"; exit 1; }
+            [ $sign = yes ] || { publish=no; echo "::warning::Not published: this image carries a release key and the build is not signed (secret RELEASE_SIGNING_KEY unset, or not main or a v* tag)"; }
+          fi
+          echo "T48_KEYS=$keys" >> "$GITHUB_ENV"
+          echo "T48_SIGN=$sign" >> "$GITHUB_ENV"
+          echo "T48_PUBLISH=$publish" >> "$GITHUB_ENV"
+          echo "sign: $sign, publish: $publish"
+
+      - name: Sign the sticks' install files
+        if: env.T48_SIGN == 'yes'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -e RELEASE_SIGNING_KEY -v "$PWD:/src:ro" -v "$RUNNER_TEMP:/t" t48s-kbuild6:trixie \
+            sh /src/tools/t48-sign /t/t48s-stick/install/SHA256SUMS /t/t46s-stick/install/SHA256SUMS
+
       # The source that goes with the binaries (NOTICE.md, "Source for the binaries"):
       # Buildroot's legal-info (the source archive, patches, licence text and
       # manifest of every package in the image and in the SDK's toolchain), the
@@ -231,6 +272,7 @@ jobs:
           echo "$T48_VERSION" > out/VERSION
           tar -C "$RUNNER_TEMP" -czf out/t48s-live.tar.gz t48s-live
           tar -C "$RUNNER_TEMP" -czf out/t46s-live.tar.gz t46s-live
+          # the sticks were signed above, if at all
           (cd "$RUNNER_TEMP/t48s-stick" && zip -q -r "$OLDPWD/out/t48s-stick.zip" T48S.rom T48S.bin T48S.rfs README.txt install)
           (cd "$RUNNER_TEMP/t46s-stick" && zip -q -r "$OLDPWD/out/t46s-stick.zip" T46S.rom T46S.bin T46S.rfs README.txt install)
           cp "$RUNNER_TEMP/br/output/images/rootfs.cpio" "$RUNNER_TEMP/br/output/images/system.img" out/
@@ -238,7 +280,34 @@ jobs:
           if [ -f "$RUNNER_TEMP/t48s-sources.tar.gz" ]; then mv "$RUNNER_TEMP/t48s-sources.tar.gz" out/; fi
           gzip -9 out/rootfs.cpio
           (cd out && sha256sum * > SHA256SUMS)
+          # the testing channel's files (system-latest, below)
+          mkdir latest
+          cp out/VERSION out/system.img out/T48S-kernel.uimg out/T46S-kernel.uimg latest/
+          (cd latest && sha256sum VERSION system.img T48S-kernel.uimg T46S-kernel.uimg > SHA256SUMS)
           ls -l out
+
+      # out/SHA256SUMS covers every file of a release, the sticks and the source
+      # archive too; latest/SHA256SUMS is the testing channel's
+      - name: Sign the release checksums
+        if: env.T48_SIGN == 'yes'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -e RELEASE_SIGNING_KEY -v "$PWD:/src:ro" -v "$PWD:/w" t48s-kbuild6:trixie \
+            sh /src/tools/t48-sign /w/out/SHA256SUMS /w/latest/SHA256SUMS
+
+      # what the phone will do with them: a secret that is not one of the image's
+      # keys publishes nothing
+      - name: Check the signatures against the image's keys
+        if: env.T48_SIGN == 'yes'
+        run: |
+          grep -q '^-----BEGIN PUBLIC KEY-----' "$T48_KEYS" || { echo "signed; this image carries no key, so nothing to check against"; exit 0; }
+          for f in out/SHA256SUMS latest/SHA256SUMS "$RUNNER_TEMP/t48s-stick/install/SHA256SUMS" "$RUNNER_TEMP/t46s-stick/install/SHA256SUMS"; do
+            if "$RUNNER_TEMP/t48-verify" "$T48_KEYS" "$f.sig" "$f"; then echo "$f: verifies"; else
+              echo "T48_PUBLISH=no" >> "$GITHUB_ENV"
+              echo "::warning::Not published: $f.sig does not verify against $T48_KEYS. RELEASE_SIGNING_KEY is not one of the image's keys"
+            fi
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -267,14 +336,12 @@ jobs:
       # The SDK from the same commit goes beside them, outside SHA256SUMS, which is
       # the phone's: the apps repository's Testing feed builds against it, so its
       # apps can use what testing phones have before sdk-latest catches up.
+      # Phones from before #108 read SHA256SUMS alone and never fetch the .sig.
       - name: System image and kernel as the rolling pre-release system-latest
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && env.T48_PUBLISH == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir latest
-          cp out/VERSION out/system.img out/T48S-kernel.uimg out/T46S-kernel.uimg latest/
-          (cd latest && sha256sum VERSION system.img T48S-kernel.uimg T46S-kernel.uimg > SHA256SUMS)
           git push -f origin "$GITHUB_SHA:refs/tags/system-latest"
           notes="The newest build of the system image and the kernel, for testing: $T48_VERSION, built from $GITHUB_REF_NAME at $GITHUB_SHA. An installed phone follows it with: t48-update channel testing (docs/install.md). t48s-sdk.tar.gz is the app SDK from the same commit, for apps that need what this build has (sdk/README.md). No SSH keys inside. Source for Linux, busybox, the compiler and the other third-party parts: NOTICE.md in the repository."
           if gh release view system-latest >/dev/null 2>&1; then
@@ -286,6 +353,13 @@ jobs:
           # finds files that do not match them yet and refuses
           gh release upload system-latest latest/VERSION latest/system.img latest/T48S-kernel.uimg latest/T46S-kernel.uimg --clobber
           gh release upload system-latest latest/SHA256SUMS --clobber
+          # its signature after it: a phone that checks between the two finds
+          # they do not match, refuses, and is told to try again later
+          if [ -f latest/SHA256SUMS.sig ]; then
+            gh release upload system-latest latest/SHA256SUMS.sig --clobber
+          else
+            gh release delete-asset system-latest SHA256SUMS.sig -y 2>/dev/null || true
+          fi
           # then the SDK, its checksum last for the same reason
           (cd out && sha256sum t48s-sdk.tar.gz > "$RUNNER_TEMP/t48s-sdk.tar.gz.sha256")
           gh release upload system-latest out/t48s-sdk.tar.gz --clobber
@@ -294,7 +368,7 @@ jobs:
       # The T46S owner's stick from the newest build of main (docs/models.md), until
       # a v* release carries it
       - name: "T46S stick as the rolling pre-release t46s-latest"
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && env.T48_PUBLISH == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -312,9 +386,9 @@ jobs:
           for a in t46s-live.zip t46s-live.zip.sha256; do gh release delete-asset t46s-latest "$a" -y 2>/dev/null || true; done
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && env.T48_PUBLISH == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" out/* --title "$GITHUB_REF_NAME" \
-            --notes "t48s-stick.zip (SIP-T48S) or t46s-stick.zip (SIP-T46S) is what a phone owner needs: unpack it onto a FAT32 USB stick, start the phone from it, and install from the phone's own screen if you want to keep it (docs/guide.md). Use a 5 V power supply of 1.5 A or more. It holds no keys and no password; SSH is off until it is turned on at the phone's screen (Settings, Access). The rest is for developers and for the updater: t48s-live.tar.gz and t46s-live.tar.gz are the same three start files for a TFTP server (docs/live-image.md); system.img, T48S-kernel.uimg and T46S-kernel.uimg are what an installed phone on the stable channel updates itself from, each phone its own model's kernel (docs/install.md); rootfs.cpio.gz is the system image's files as an archive; Image-kexec (Linux 6.18) and Image-kexec-linux3.6 (the old kernel, kept as a fallback for this release only) start by kexec from Yealink's firmware; t48s-sdk.tar.gz is the app SDK (sdk/README.md). t48s-sources.tar.gz is the source that goes with these binaries: Linux, busybox and the other third-party packages, with their licences (NOTICE.md). Not affiliated with or endorsed by Yealink. Use at your own risk."
+            --notes "t48s-stick.zip (SIP-T48S) or t46s-stick.zip (SIP-T46S) is what a phone owner needs: unpack it onto a FAT32 USB stick, start the phone from it, and install from the phone's own screen if you want to keep it (docs/guide.md). Use a 5 V power supply of 1.5 A or more. It holds no keys and no password; SSH is off until it is turned on at the phone's screen (Settings, Access). The rest is for developers and for the updater: t48s-live.tar.gz and t46s-live.tar.gz are the same three start files for a TFTP server (docs/live-image.md); system.img, T48S-kernel.uimg and T46S-kernel.uimg are what an installed phone on the stable channel updates itself from, each phone its own model's kernel (docs/install.md); SHA256SUMS lists every file and SHA256SUMS.sig, when present, is its ML-DSA-65 signature with the release key (docs/releasing.md); rootfs.cpio.gz is the system image's files as an archive; Image-kexec (Linux 6.18) and Image-kexec-linux3.6 (the old kernel, kept as a fallback for this release only) start by kexec from Yealink's firmware; t48s-sdk.tar.gz is the app SDK (sdk/README.md). t48s-sources.tar.gz is the source that goes with these binaries: Linux, busybox and the other third-party packages, with their licences (NOTICE.md). Not affiliated with or endorsed by Yealink. Use at your own risk."
